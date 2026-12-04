@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- BLE / GATT peripheral (API 27 target, compat with compile 34) -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.BODY_SENSORS" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.heartrate" android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.stepcounter" android:required="false" />
+
+    <application
+        android:allowBackup="false"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".notifications.NotificationDetailActivity"
+            android:exported="false"
+            android:excludeFromRecents="true" />
+
+        <activity
+            android:name=".alarms.AlarmListActivity"
+            android:exported="false"
+            android:label="Alarms" />
+
+        <activity
+            android:name=".alarms.AlarmEditActivity"
+            android:exported="false"
+            android:label="Edit alarm" />
+
+        <activity
+            android:name=".alarms.AlarmRingActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:launchMode="singleTop"
+            android:label="Alarm" />
+
+        <receiver
+            android:name=".alarms.AlarmReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
+        <activity
+            android:name=".tools.StopwatchActivity"
+            android:exported="false"
+            android:label="Stopwatch" />
+        <activity
+            android:name=".tools.TimerActivity"
+            android:exported="false"
+            android:label="Timer" />
+        <activity
+            android:name=".tools.WorldClockActivity"
+            android:exported="false"
+            android:label="Clock" />
+
+        <activity
+            android:name=".music.MusicActivity"
+            android:exported="false"
+            android:label="Music" />
+
+        <activity
+            android:name=".finddevice.FindDeviceActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:launchMode="singleTop"
+            android:label="Find device" />
+
+        <activity
+            android:name=".weather.WeatherActivity"
+            android:exported="false"
+            android:label="Weather" />
+
+        <activity
+            android:name=".navigation.NavigationActivity"
+            android:exported="false"
+            android:label="Navigation" />
+
+        <activity
+            android:name=".reminders.ReminderListActivity"
+            android:exported="false"
+            android:label="Reminders" />
+
+        <activity
+            android:name=".calendar.CalendarListActivity"
+            android:exported="false"
+            android:label="Calendar" />
+
+        <receiver
+            android:name=".notifications.NotificationDismissReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.m99.customwatchapp.action.NOTIFICATION_DISMISSED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".tools.TimerAlertReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.m99.customwatchapp.action.TIMER_FINISHED" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name=".sync.WatchForegroundService"
+            android:enabled="true"
+            android:exported="false" />
+
+
+    </application>
+
+</manifest>

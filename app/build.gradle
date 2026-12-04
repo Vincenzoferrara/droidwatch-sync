@@ -1,0 +1,52 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.m99.customwatchapp'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.m99.customwatchapp"
+        minSdk 27
+        targetSdk 27
+        versionCode 28
+        versionName "0.1.27-proto"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+        debug {
+            debuggable true
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'com.google.android.material:material:1.11.0'
+    implementation 'androidx.core:core:1.12.0'
+
+    // Room - local DB as source of truth
+    implementation 'androidx.room:room-runtime:2.6.1'
+    annotationProcessor 'androidx.room:room-compiler:2.6.1'
+
+    // Tiny embedded HTTP server for debug/log access (no extra deps, Android-friendly)
+    implementation 'org.nanohttpd:nanohttpd:2.2.0'
+
+    // Emoji support (bundled font so watch can render emojis in notifications)
+    implementation 'androidx.emoji2:emoji2:1.4.0'
+    implementation 'androidx.emoji2:emoji2-bundled:1.4.0'
+}

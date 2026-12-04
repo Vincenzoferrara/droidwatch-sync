@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="gbw_background">#FFFFFFFF</color>
+    <color name="gbw_card_background">#FFF2F2F2</color>
+    <color name="gbw_text_primary">#FF1A1A1A</color>
+    <color name="gbw_text_secondary">#FF555555</color>
+    <color name="gbw_accent">#FF1565C0</color>
+</resources>
