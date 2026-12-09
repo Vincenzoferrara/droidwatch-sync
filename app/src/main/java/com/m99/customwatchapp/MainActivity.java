@@ -9,6 +9,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
@@ -25,6 +26,7 @@ import androidx.core.content.ContextCompat;
 import android.provider.AlarmClock;
 import com.m99.customwatchapp.db.SampleEntity;
 import com.m99.customwatchapp.debug.LogStore;
+import com.m99.customwatchapp.loyaltycards.LoyaltyCardsActivity;
 import com.m99.customwatchapp.music.MusicActivity;
 import com.m99.customwatchapp.sync.WatchForegroundService;
 import com.m99.customwatchapp.weather.WeatherActivity;
@@ -79,6 +81,43 @@ public class MainActivity extends AppCompatActivity {
         }
     };
 
+    private long lastMediaKeyMs = 0L;
+    private String lastMediaKeyCmd = null;
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+            if (event.getRepeatCount() > 0) return true;
+            String cmd = null;
+            switch (event.getKeyCode()) {
+                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                case KeyEvent.KEYCODE_HEADSETHOOK:
+                case KeyEvent.KEYCODE_MEDIA_PLAY:
+                case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                case KeyEvent.KEYCODE_MEDIA_STOP:
+                    cmd = "playpause"; break;
+                case KeyEvent.KEYCODE_MEDIA_NEXT: cmd = "next"; break;
+                case KeyEvent.KEYCODE_MEDIA_PREVIOUS: cmd = "previous"; break;
+                case KeyEvent.KEYCODE_VOLUME_UP: cmd = "volumeup"; break;
+                case KeyEvent.KEYCODE_VOLUME_DOWN: cmd = "volumedown"; break;
+                default: break;
+            }
+            if (cmd != null) {
+                long now = System.currentTimeMillis();
+                if (now - lastMediaKeyMs < 350 && cmd.equals(lastMediaKeyCmd)) return true;
+                lastMediaKeyMs = now;
+                lastMediaKeyCmd = cmd;
+                WatchForegroundService svc = WatchForegroundService.getInstance();
+                if (svc != null) {
+                    svc.sendMusicCmdToPhone(cmd, null);
+                    LogStore.getInstance().add(LogStore.CAT_GENERAL, "MainActivity media key -> " + cmd + " keyCode=" + event.getKeyCode());
+                }
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -114,6 +153,10 @@ public class MainActivity extends AppCompatActivity {
         httpToggleBtn = new Button(this);
         httpToggleBtn.setTextSize(12);
         httpToggleBtn.setOnClickListener(v -> toggleHttpServer());
+        Button clockBtn = new Button(this);
+        clockBtn.setTextSize(12);
+        clockBtn.setText("Alarm sync");
+        clockBtn.setOnClickListener(v -> startActivity(new Intent(MainActivity.this, com.m99.customwatchapp.alarms.AlarmClockChooserActivity.class)));
         Button refreshBtn = new Button(this);
         refreshBtn.setTextSize(12);
         refreshBtn.setText("Refresh");
@@ -137,6 +180,8 @@ public class MainActivity extends AppCompatActivity {
         btnRow.addView(httpToggleBtn, bp);
         LinearLayout.LayoutParams bp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         btnRow.addView(refreshBtn, bp2);
+        LinearLayout.LayoutParams bp3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        btnRow.addView(clockBtn, bp3);
         root.addView(btnRow);
 
         root.addView(sectionTitle("Live metrics (compare with GB)"));
@@ -226,6 +271,21 @@ public class MainActivity extends AppCompatActivity {
         Button alarmsBtn = smallBtn("Open Alarms");
         alarmsBtn.setOnClickListener(v -> openSystemIntent(new Intent(AlarmClock.ACTION_SHOW_ALARMS), "alarms"));
         settings.addView(alarmsBtn);
+        Button alarmModeBtn = smallBtn("Alarm sync mode");
+        alarmModeBtn.setOnClickListener(v -> startActivity(new Intent(MainActivity.this, com.m99.customwatchapp.alarms.AlarmClockChooserActivity.class)));
+        settings.addView(alarmModeBtn);
+        Button alarmResyncBtn = smallBtn("Resync alarms now");
+        alarmResyncBtn.setOnClickListener(v -> {
+            WatchForegroundService svc = WatchForegroundService.getInstance();
+            if (svc != null) {
+                svc.resyncAlarmsToClock();
+                android.widget.Toast.makeText(this, "Resync sveglie avviato (" + (svc.isClockProviderMode() ? "Clock API" : "Intent") + ")", android.widget.Toast.LENGTH_SHORT).show();
+            } else {
+                android.widget.Toast.makeText(this, "Service non attivo", android.widget.Toast.LENGTH_SHORT).show();
+            }
+            render();
+        });
+        settings.addView(alarmResyncBtn);
         root.addView(settings);
 
         root.addView(sectionTitle("Tools"));
@@ -236,8 +296,8 @@ public class MainActivity extends AppCompatActivity {
         stopwatchBtn.setOnClickListener(v -> openClockAppFallback("stopwatch"));
         Button timerBtn = smallBtn("Timer");
         timerBtn.setOnClickListener(v -> openSystemIntent(new Intent(AlarmClock.ACTION_SHOW_TIMERS), "timer"));
-        Button clockBtn = smallBtn("Clock");
-        clockBtn.setOnClickListener(v -> openClockAppFallback("world clock"));
+        Button clockToolBtn = smallBtn("Clock");
+        clockToolBtn.setOnClickListener(v -> openClockAppFallback("world clock"));
         LinearLayout.LayoutParams toolLp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         toolLp1.setMarginEnd(dp(4));
         LinearLayout.LayoutParams toolLp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -245,7 +305,7 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout.LayoutParams toolLp3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         toolsRow.addView(stopwatchBtn, toolLp1);
         toolsRow.addView(timerBtn, toolLp2);
-        toolsRow.addView(clockBtn, toolLp3);
+        toolsRow.addView(clockToolBtn, toolLp3);
         toolsCard.addView(toolsRow);
 
         LinearLayout toolsRow2 = new LinearLayout(this);
@@ -275,6 +335,20 @@ public class MainActivity extends AppCompatActivity {
         toolsRow3.addView(remindersBtn, toolLp6);
         toolsRow3.addView(calendarBtn, toolLp7);
         toolsCard.addView(toolsRow3);
+
+        LinearLayout toolsRow4 = new LinearLayout(this);
+        toolsRow4.setOrientation(LinearLayout.HORIZONTAL);
+        toolsRow4.setPadding(0, dp(6), 0, 0);
+        Button loyaltyBtn = smallBtn("Loyalty cards");
+        loyaltyBtn.setOnClickListener(v -> startActivity(new Intent(MainActivity.this, LoyaltyCardsActivity.class)));
+        Button cannedBtn = smallBtn("Canned msgs");
+        cannedBtn.setOnClickListener(v -> startActivity(new Intent(MainActivity.this, com.m99.customwatchapp.notifications.CannedMessagesActivity.class)));
+        LinearLayout.LayoutParams toolLp8 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        toolLp8.setMarginEnd(dp(4));
+        LinearLayout.LayoutParams toolLp9 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        toolsRow4.addView(loyaltyBtn, toolLp8);
+        toolsRow4.addView(cannedBtn, toolLp9);
+        toolsCard.addView(toolsRow4);
         root.addView(toolsCard);
 
         root.addView(sectionTitle("Sensors / capabilities"));

@@ -11,12 +11,25 @@ import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 
+import android.media.MediaMetadata;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
+import android.view.KeyEvent;
+
+import android.media.MediaMetadata;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
+import android.view.KeyEvent;
+
 import androidx.core.app.NotificationCompat;
 
 import com.m99.customwatchapp.alarms.AlarmScheduler;
+import com.m99.customwatchapp.banglejs.BangleJsCompat;
 import com.m99.customwatchapp.ble.NusGattServer;
+import com.m99.customwatchapp.db.ActivitySessionEntity;
 import com.m99.customwatchapp.db.AlarmEntity;
 import com.m99.customwatchapp.db.CalendarEventEntity;
+import com.m99.customwatchapp.db.LoyaltyCardEntity;
 import com.m99.customwatchapp.db.ReminderEntity;
 import com.m99.customwatchapp.db.SampleEntity;
 import com.m99.customwatchapp.db.WatchDatabase;
@@ -46,7 +59,16 @@ import com.m99.customwatchapp.sensors.VendorStepSourceProbe;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -69,6 +91,13 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
     public static final String BLOOD_SOURCE_HSYSTEMASSIST = "hsystemassist";
     public static final String BLOOD_SOURCE_RAW = "raw";
     public static final String ACTION_REFRESH = "com.m99.customwatchapp.action.REFRESH";
+    public static final String ACTION_MEDIA_PLAYPAUSE = "com.m99.customwatchapp.action.MEDIA_PLAYPAUSE";
+    public static final String ACTION_MEDIA_NEXT = "com.m99.customwatchapp.action.MEDIA_NEXT";
+    public static final String ACTION_MEDIA_PREV = "com.m99.customwatchapp.action.MEDIA_PREV";
+    public static final String PREF_ALARM_CLOCK_COMPONENT = "alarm_clock_component"; // package/class or "auto"
+    public static final String PREF_ALARM_SYNC_MODE = "alarm_sync_mode"; // intent | clock_provider
+    public static final String ALARM_SYNC_MODE_INTENT = "intent";
+    public static final String ALARM_SYNC_MODE_CLOCK_PROVIDER = "clock_provider";
 
     private static volatile WatchForegroundService INSTANCE;
 
@@ -82,7 +111,7 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
     private HSystemAssistStepCollector hSystemAssistStepCollector;
     private RawBloodOxygenCollector rawBloodOxygenCollector;
     private NusGattServer nusGattServer;
-    private ProtocolHandler protocolHandler;
+    private BangleJsCompat bangleJsCompat;
     private SyncManager syncManager;
     private DebugHttpServer debugHttpServer;
     private volatile boolean bleStarted = false;
@@ -93,20 +122,56 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
     // v1 extension state (debug/scaffold; no fake data)
     private volatile JSONObject lastMusicInfo;
     private volatile JSONObject lastMusicState;
+    private volatile Double lastPhoneVolume;
     private volatile JSONObject lastWeatherPayload;
     private volatile JSONObject lastNavigationPayload;
     private volatile JSONObject lastAlarmSyncPayload;
     private volatile JSONObject lastAlarmSyncStatus;
     private volatile JSONObject lastReminderSyncPayload;
     private volatile JSONObject lastCalendarSyncPayload;
+    private volatile JSONObject lastLoyaltyCardsPayload;
     private volatile boolean findDeviceActive = false;
     private volatile JSONObject lastTimeSyncStatus;
+    private volatile org.json.JSONArray lastCannedMessagesPayload;
+    private volatile long lastCannedMessagesTs = 0L;
+    private volatile int lastBangleHr = 0;
+    private volatile int lastBangleSteps = 0;
+    private volatile boolean bangleRealtimeHrm = false;
+    private volatile boolean bangleRealtimeStep = false;
+    private volatile long lastBangleStoredActMs = 0;
+    private static final long BANGLE_STORED_ACT_INTERVAL_MS = 60_000L;
+
+    // actfetch (activity history export) runs on its own thread so it cannot starve sensor writes.
+    private final ExecutorService actFetchExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "gbw-actfetch");
+        t.setDaemon(true);
+        return t;
+    });
+    private final java.util.concurrent.atomic.AtomicBoolean actFetchActive =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicBoolean actFetchCancel =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final ExecutorService recFetchExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "gbw-recfetch");
+        t.setDaemon(true);
+        return t;
+    });
+    /** recorder log id -> activity session, rebuilt on every listRecs request. */
+    private final java.util.concurrent.ConcurrentHashMap<String, com.m99.customwatchapp.db.ActivitySessionEntity>
+            recSessions = new java.util.concurrent.ConcurrentHashMap<>();
+
+    // MediaSession so Android system media buttons (including Bangle.js Music app button events
+    // routed by the watch OS) can control playback on this watch.
+    private MediaSession mediaSession;
+    private volatile long lastMediaButtonSentMs = 0L;
 
     private static final String PREF_LAST_WEATHER_JSON = "last_weather_json";
     private static final String PREF_LAST_WEATHER_TS = "last_weather_received_ts";
     private static final String PREF_LAST_NAVIGATION_JSON = "last_navigation_json";
     private static final String PREF_LAST_NAVIGATION_TS = "last_navigation_received_ts";
     private static final String PREF_LAST_TIME_SYNC_JSON = "last_time_sync_status_json";
+    private static final String PREF_LAST_CANNED_JSON = "bangle_canned_messages_json";
+    private static final String PREF_LAST_CANNED_TS = "bangle_canned_messages_ts";
 
     public static WatchForegroundService getInstance() { return INSTANCE; }
 
@@ -125,7 +190,7 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
         INSTANCE = this;
         LogStore.getInstance().init(this);
         createNotificationChannel();
-        startForeground(NOTIF_ID, buildNotification("Gadgetbridge Watch running"));
+        startForeground(NOTIF_ID, buildNotification("Bangle.js Android Watch running"));
 
         try {
             EmojiCompat.init(new BundledEmojiCompatConfig(this));
@@ -156,8 +221,9 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
 
         nusGattServer = new NusGattServer(this, this);
         syncManager = new SyncManager(db.watchDao(), nusGattServer);
-        protocolHandler = new ProtocolHandler(nusGattServer, this::handleCommand, syncManager, this::handleNotification, this::handleExtensionMessage);
-        nusGattServer.setProtocolHandler(protocolHandler);
+        bangleJsCompat = new BangleJsCompat(nusGattServer::sendRaw, new BangleCompatBridge());
+        // Bangle.js-only mode: do not wire custom JSON envelope ProtocolHandler.
+        nusGattServer.setBangleJsCompat(bangleJsCompat);
 
         bleStarted = nusGattServer.start();
         log(LogStore.CAT_BLE, bleStarted ? "BLE NUS started" : "BLE NUS not started");
@@ -177,15 +243,35 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
         sendHelloAndCaps();
         rescheduleEnabledAlarms();
         loadPersistedExtensionState();
+        initMediaSession();
         Log.i(TAG, "Service created, bleStarted=" + bleStarted);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null) {
-            if (ACTION_REFRESH.equals(intent.getAction())) {
+            String action = intent.getAction();
+            if (ACTION_REFRESH.equals(action)) {
                 log(LogStore.CAT_GENERAL, "Received ACTION_REFRESH intent");
                 refreshAll();
+            } else if (Intent.ACTION_MEDIA_BUTTON.equals(action)) {
+                log(LogStore.CAT_GENERAL, "Received ACTION_MEDIA_BUTTON intent");
+                handleMediaButtonIntent(intent);
+            } else if ("com.m99.customwatchapp.action.MEDIA_BUTTON_TEST".equals(action)) {
+                String cmd = intent.getStringExtra("cmd");
+                if (cmd == null) cmd = "playpause";
+                boolean ok = simulateMediaButtonAction(cmd);
+                log(LogStore.CAT_GENERAL, "MEDIA_BUTTON_TEST cmd=" + cmd + " ok=" + ok);
+            } else if (ACTION_MEDIA_PLAYPAUSE.equals(action)) {
+                log(LogStore.CAT_GENERAL, "Notification action: playpause");
+                sendMusicCmdToPhone("playpause", null);
+                updateMusicNotification();
+            } else if (ACTION_MEDIA_NEXT.equals(action)) {
+                log(LogStore.CAT_GENERAL, "Notification action: next");
+                sendMusicCmdToPhone("next", null);
+            } else if (ACTION_MEDIA_PREV.equals(action)) {
+                log(LogStore.CAT_GENERAL, "Notification action: previous");
+                sendMusicCmdToPhone("previous", null);
             }
         }
         return START_STICKY;
@@ -194,10 +280,15 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
     @Override
     public void onDestroy() {
         super.onDestroy();
+        try { releaseMediaSession(); } catch (Exception ignored) { }
         try { stopHttpServer(); } catch (Exception ignored) { }
         try { sensorRegistry.stopAll(); } catch (Exception ignored) { }
         try { nusGattServer.stop(); } catch (Exception ignored) { }
         try { syncManager.shutdown(); } catch (Exception ignored) { }
+        actFetchCancel.set(true);
+        actFetchExecutor.shutdownNow();
+        recFetchExecutor.shutdownNow();
+        recSessions.clear();
         io.shutdown();
         if (INSTANCE == this) INSTANCE = null;
         Log.i(TAG, "Service destroyed");
@@ -358,6 +449,10 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
         int upserted = 0;
         int deleted = 0;
         int skipped = 0;
+        int providerUpserts = 0;
+        int providerDeletes = 0;
+        int providerErrors = 0;
+        boolean clockProviderMode = isClockProviderMode();
         try {
             if (payload == null || !payload.has("alarms")) {
                 log(LogStore.CAT_ALARM, "alarm_sync rejected: missing alarms array");
@@ -381,6 +476,12 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
                 AlarmEntity existing = db.watchDao().getAlarmByGbPosition(position);
                 AlarmEntity a = existing != null ? existing : new AlarmEntity();
                 boolean isNew = (existing == null);
+                boolean prevEnabled = !isNew && a.enabled;
+                int prevHour = a.hour;
+                int prevMinute = a.minute;
+                int prevDaysMask = a.daysMask;
+                String prevLabel = a.label;
+                int prevSnoozeMinutes = a.snoozeMinutes;
                 if (isNew) {
                     a.createdTs = now;
                     a.vibrate = true;
@@ -406,6 +507,15 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
                 else if (description != null) a.label = description;
                 else if (isNew) a.label = null;
 
+                boolean changed = isNew
+                        || prevEnabled != a.enabled
+                        || prevHour != a.hour
+                        || prevMinute != a.minute
+                        || prevDaysMask != a.daysMask
+                        || prevSnoozeMinutes != a.snoozeMinutes
+                        || (prevLabel == null ? a.label != null : !prevLabel.equals(a.label));
+
+                // Persist locally first (source of truth for GB-managed sync state).
                 if (isNew) {
                     long id = db.watchDao().insertAlarm(a);
                     a.id = id;
@@ -413,10 +523,35 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
                     db.watchDao().updateAlarm(a);
                 }
 
-                if (a.enabled) {
-                    setSystemAlarm(a);
+                if (clockProviderMode) {
+                    if (changed || a.clockProviderId == null) {
+                        try {
+                            Long providerId = com.m99.customwatchapp.alarms.ClockProviderAlarmClient.upsertAlarm(this, a);
+                            if (providerId != null && !providerId.equals(a.clockProviderId)) {
+                                a.clockProviderId = providerId;
+                                db.watchDao().updateAlarm(a);
+                            }
+                            providerUpserts++;
+                            log(LogStore.CAT_ALARM, "alarm_sync(clock_provider): upserted gbPosition=" + a.gbPosition
+                                    + " providerId=" + a.clockProviderId + " enabled=" + a.enabled);
+                        } catch (Exception e) {
+                            providerErrors++;
+                            log(LogStore.CAT_ALARM, "alarm_sync(clock_provider): upsert failed gbPosition=" + a.gbPosition + ": " + e.getMessage());
+                        }
+                    } else {
+                        log(LogStore.CAT_ALARM, "alarm_sync(clock_provider): unchanged, skipping provider write gbPosition=" + a.gbPosition);
+                    }
                 } else {
-                    log(LogStore.CAT_ALARM, "alarm_sync: disable/delete not supported by standard AlarmClock intent; gbPosition=" + a.gbPosition);
+                    if (a.enabled && changed) {
+                        // Stagger system clock intents: some clock apps drop rapid-fire SET_ALARM requests.
+                        final com.m99.customwatchapp.db.AlarmEntity alarmToSet = a;
+                        final int delayMs = upserted * 1500;
+                        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> setSystemAlarm(alarmToSet), delayMs);
+                    } else if (a.enabled) {
+                        log(LogStore.CAT_ALARM, "alarm_sync: unchanged enabled alarm, skipping SET_ALARM gbPosition=" + a.gbPosition);
+                    } else {
+                        log(LogStore.CAT_ALARM, "alarm_sync: disable/delete not supported by standard AlarmClock intent; gbPosition=" + a.gbPosition);
+                    }
                 }
                 upserted++;
             }
@@ -425,22 +560,46 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
             for (AlarmEntity managed : gbManaged) {
                 if (managed.gbPosition == null) continue;
                 if (!seenPositions.contains(managed.gbPosition)) {
+                    if (clockProviderMode) {
+                        try {
+                            com.m99.customwatchapp.alarms.ClockProviderAlarmClient.deleteAlarm(this, managed);
+                            providerDeletes++;
+                            log(LogStore.CAT_ALARM, "alarm_sync(clock_provider): deleted provider alarm for gbPosition=" + managed.gbPosition
+                                    + " providerId=" + managed.clockProviderId);
+                        } catch (Exception e) {
+                            providerErrors++;
+                            log(LogStore.CAT_ALARM, "alarm_sync(clock_provider): provider delete failed gbPosition=" + managed.gbPosition
+                                    + " (local row kept for retry): " + e.getMessage());
+                            continue; // keep local row so next sync can retry delete
+                        }
+                    } else {
+                        log(LogStore.CAT_ALARM, "alarm_sync: removed gb-managed alarm from local DB (system clock delete not supported by standard intent) gbPosition=" + managed.gbPosition);
+                    }
                     db.watchDao().deleteAlarmById(managed.id);
                     deleted++;
-                    log(LogStore.CAT_ALARM, "alarm_sync: removed gb-managed alarm from local DB (system clock delete not supported by standard intent) gbPosition=" + managed.gbPosition);
                 }
             }
 
             JSONObject status = new JSONObject();
-            status.put("ok", true);
+            status.put("ok", providerErrors == 0);
+            status.put("mode", clockProviderMode ? ALARM_SYNC_MODE_CLOCK_PROVIDER : ALARM_SYNC_MODE_INTENT);
             status.put("received", alarms.length());
             status.put("upserted", upserted);
             status.put("deleted", deleted);
             status.put("skipped", skipped);
+            status.put("providerUpserts", providerUpserts);
+            status.put("providerDeletes", providerDeletes);
+            status.put("providerErrors", providerErrors);
             status.put("gbManagedCount", db.watchDao().getGbManagedAlarms().size());
             status.put("ts", System.currentTimeMillis());
             lastAlarmSyncStatus = status;
-            log(LogStore.CAT_ALARM, "alarm_sync applied: received=" + alarms.length() + " upserted=" + upserted + " deleted=" + deleted + " skipped=" + skipped);
+            log(LogStore.CAT_ALARM, "alarm_sync applied: mode=" + (clockProviderMode ? ALARM_SYNC_MODE_CLOCK_PROVIDER : ALARM_SYNC_MODE_INTENT)
+                    + " received=" + alarms.length() + " upserted=" + upserted + " deleted=" + deleted
+                    + " skipped=" + skipped + " providerErrors=" + providerErrors);
+            if (clockProviderMode && providerErrors > 0) {
+                return ProtocolHandler.ProtocolResult.error("alarm_sync_provider_error",
+                        "Clock provider sync had errors (" + providerErrors + "). Check alarm logs/provider permission.");
+            }
             return ProtocolHandler.ProtocolResult.ok(status);
         } catch (Exception e) {
             Log.w(TAG, "alarm_sync failed", e);
@@ -448,6 +607,7 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
             try {
                 JSONObject status = new JSONObject();
                 status.put("ok", false);
+                status.put("mode", clockProviderMode ? ALARM_SYNC_MODE_CLOCK_PROVIDER : ALARM_SYNC_MODE_INTENT);
                 status.put("error", e.getMessage());
                 status.put("ts", System.currentTimeMillis());
                 lastAlarmSyncStatus = status;
@@ -478,8 +638,53 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
                 i.putExtra(android.provider.AlarmClock.EXTRA_DAYS, days);
             }
             i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(i);
-            log(LogStore.CAT_ALARM, "alarm_sync: SET_ALARM sent gbPosition=" + a.gbPosition + " " + a.hour + ":" + String.format("%02d", a.minute) + " enabled=" + a.enabled);
+            String pref = getPreferredAlarmClockComponent();
+            java.util.List<android.content.pm.ResolveInfo> handlers = listAlarmClockApps();
+            android.content.ComponentName chosen = null;
+            if (pref != null && !"auto".equals(pref)) {
+                try { chosen = android.content.ComponentName.unflattenFromString(pref); } catch (Exception ignored) {}
+            }
+            if (chosen == null && handlers != null && handlers.size() > 1 && (pref == null || "auto".equals(pref))) {
+                log(LogStore.CAT_ALARM, "alarm_sync: multiple clock apps found, asking user to choose");
+                android.content.Intent ask = new android.content.Intent(this, com.m99.customwatchapp.alarms.AlarmClockChooserActivity.class);
+                ask.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(ask);
+                return;
+            }
+            if (chosen == null && handlers != null && !handlers.isEmpty()) {
+                // Prefer modified Clock debug app by default when present (resolve real SET_ALARM handler).
+                String[] preferredPkgs = new String[] {"com.best.deskclock.debug", "com.best.deskclock"};
+                for (String pkg : preferredPkgs) {
+                    for (android.content.pm.ResolveInfo ri : handlers) {
+                        if (ri.activityInfo != null && pkg.equals(ri.activityInfo.packageName)) {
+                            chosen = new android.content.ComponentName(ri.activityInfo.packageName, ri.activityInfo.name);
+                            break;
+                        }
+                    }
+                    if (chosen != null) break;
+                }
+                if (chosen == null) {
+                    android.content.pm.ResolveInfo ri = handlers.get(0);
+                    if (ri.activityInfo != null) {
+                        chosen = new android.content.ComponentName(ri.activityInfo.packageName, ri.activityInfo.name);
+                    }
+                }
+            }
+            boolean sent = false;
+            if (chosen != null) {
+                try {
+                    android.content.Intent targeted = new android.content.Intent(i).setComponent(chosen);
+                    startActivity(targeted);
+                    sent = true;
+                    log(LogStore.CAT_ALARM, "alarm_sync: SET_ALARM sent via " + chosen.flattenToShortString() + " gbPosition=" + a.gbPosition + " " + a.hour + ":" + String.format("%02d", a.minute) + " enabled=" + a.enabled);
+                } catch (Exception e) {
+                    log(LogStore.CAT_ALARM, "alarm_sync: preferred clock failed " + chosen + ": " + e.getMessage());
+                }
+            }
+            if (!sent) {
+                startActivity(i);
+                log(LogStore.CAT_ALARM, "alarm_sync: SET_ALARM sent (default handler) gbPosition=" + a.gbPosition + " " + a.hour + ":" + String.format("%02d", a.minute) + " enabled=" + a.enabled);
+            }
         } catch (Exception e) {
             log(LogStore.CAT_ALARM, "alarm_sync: SET_ALARM failed gbPosition=" + a.gbPosition + ": " + e.getMessage());
         }
@@ -661,11 +866,8 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
     }
 
     private void sendDeviceFound(boolean found) {
-        try {
-            nusGattServer.send(ProtocolCodec.deviceFound(found));
-        } catch (Exception e) {
-            Log.w(TAG, "device_found send failed", e);
-        }
+        // Bangle.js-only mode: no custom device_found envelope.
+        log(LogStore.CAT_GENERAL, "device_found(" + found + ") suppressed (custom protocol removed; Bangle.js-only)");
     }
 
     private void launchFindDeviceUi() {
@@ -730,10 +932,8 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
                 entity.synced = false;
                 long id = db.watchDao().insertSampleWithOutbox(entity);
                 entity.id = id;
-                // Best-effort realtime notify as protocol sample.
-                JSONObject payload = reading.toPayloadJson();
-                payload.put("id", id);
-                nusGattServer.send(ProtocolCodec.sample(payload));
+                // Bangle.js-only mode: realtime is exposed via Bangle act/status messages.
+                sendBangleRealtimeForReading(reading);
                 LogStore.getInstance().add(categoryForSensor(reading.sensor),
                         "Persisted sample id=" + id + " sensor=" + reading.sensor + " value=" + reading.valueNum);
             } catch (Exception e) {
@@ -749,6 +949,18 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
         log(LogStore.CAT_GENERAL, message);
     }
 
+    @Override
+    public void onDeviceConnected(String address) {
+        log(LogStore.CAT_BLE, "BLE connected: " + address + " - sending Bangle ver/status");
+        sendHelloAndCaps();
+    }
+
+    @Override
+    public void onDeviceDisconnected(String address) {
+        // Abort an in-flight history export; BLE TX is gone.
+        actFetchCancel.set(true);
+    }
+
     public void log(String category, String message) {
         lastLog = message;
         LogStore.getInstance().add(category, message);
@@ -757,7 +969,14 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
 
     @Override
     public void onLineReceived(String line) {
-        // ProtocolHandler already handles; hook available for debugging/metrics.
+        // Bangle.js-only mode: no custom-protocol detection/fallback.
+    }
+
+    /** Debug: feed a synthetic GB Bangle line through the real handler (e.g. actfetch test). */
+    public boolean simulateBangleLine(String line) {
+        if (line == null || bangleJsCompat == null) return false;
+        bangleJsCompat.handleLine(line);
+        return true;
     }
 
     public List<SensorCapability> getCapabilities() {
@@ -777,7 +996,8 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
     public WatchDatabase getDatabase() { return db; }
 
     public boolean isHttpEnabledPref() {
-        return getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_HTTP_ENABLED, false);
+        // Default ON so logs are reachable over local network for debugging.
+        return getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_HTTP_ENABLED, true);
     }
 
     public void setHttpEnabledPref(boolean enabled) {
@@ -814,6 +1034,77 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
     }
 
     public int getHttpPort() { return DebugHttpServer.DEFAULT_PORT; }
+
+    public java.util.List<android.content.pm.ResolveInfo> listAlarmClockApps() {
+        android.content.Intent i = new android.content.Intent(android.provider.AlarmClock.ACTION_SET_ALARM);
+        return getPackageManager().queryIntentActivities(i, 0);
+    }
+
+    public String getPreferredAlarmClockComponent() {
+        return getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_ALARM_CLOCK_COMPONENT, "auto");
+    }
+
+    public void setPreferredAlarmClockComponent(String value) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_ALARM_CLOCK_COMPONENT, value == null ? "auto" : value).apply();
+        log(LogStore.CAT_ALARM, "Preferred alarm clock set to: " + value);
+    }
+
+    public String getAlarmSyncMode() {
+        String v = getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_ALARM_SYNC_MODE, ALARM_SYNC_MODE_INTENT);
+        if (ALARM_SYNC_MODE_CLOCK_PROVIDER.equalsIgnoreCase(v)) return ALARM_SYNC_MODE_CLOCK_PROVIDER;
+        return ALARM_SYNC_MODE_INTENT;
+    }
+
+    public void setAlarmSyncMode(String mode) {
+        String normalized = ALARM_SYNC_MODE_CLOCK_PROVIDER.equalsIgnoreCase(mode)
+                ? ALARM_SYNC_MODE_CLOCK_PROVIDER : ALARM_SYNC_MODE_INTENT;
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_ALARM_SYNC_MODE, normalized).apply();
+        log(LogStore.CAT_ALARM, "Alarm sync mode set: " + normalized);
+    }
+
+    public boolean isClockProviderMode() {
+        return ALARM_SYNC_MODE_CLOCK_PROVIDER.equals(getAlarmSyncMode());
+    }
+
+    public synchronized void resyncAlarmsToClock() {
+        io.execute(() -> {
+            try {
+                List<com.m99.customwatchapp.db.AlarmEntity> alarms = db.watchDao().getGbManagedAlarms();
+                if (isClockProviderMode()) {
+                    int ok = 0;
+                    int err = 0;
+                    for (com.m99.customwatchapp.db.AlarmEntity a : alarms) {
+                        if (a == null || !a.enabled) continue;
+                        try {
+                            Long providerId = com.m99.customwatchapp.alarms.ClockProviderAlarmClient.upsertAlarm(WatchForegroundService.this, a);
+                            if (providerId != null && !providerId.equals(a.clockProviderId)) {
+                                a.clockProviderId = providerId;
+                                db.watchDao().updateAlarm(a);
+                            }
+                            ok++;
+                        } catch (Exception e) {
+                            err++;
+                            log(LogStore.CAT_ALARM, "Clock provider resync failed gbPosition=" + a.gbPosition + ": " + e.getMessage());
+                        }
+                    }
+                    log(LogStore.CAT_ALARM, "Manual alarm resync (clock_provider) ok=" + ok + " err=" + err);
+                    return;
+                }
+
+                int sent = 0;
+                for (com.m99.customwatchapp.db.AlarmEntity a : alarms) {
+                    if (a == null || !a.enabled) continue;
+                    final com.m99.customwatchapp.db.AlarmEntity aa = a;
+                    final int delayMs = sent * 1500;
+                    new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> setSystemAlarm(aa), delayMs);
+                    sent++;
+                }
+                log(LogStore.CAT_ALARM, "Manual alarm resync scheduled count=" + sent + " (intent mode)");
+            } catch (Exception e) {
+                log(LogStore.CAT_ALARM, "Manual alarm resync failed: " + e.getMessage());
+            }
+        });
+    }
 
     public int getHrIntervalSec() {
         int v = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(PREF_HR_INTERVAL_SEC, DEFAULT_HR_INTERVAL_SEC);
@@ -885,15 +1176,47 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
         }
     }
 
+    /** Send Bangle.js ver/status (GB-compatible). */
+    public void sendBangleHelloStatusBestEffort() {
+        io.execute(this::sendBangleHelloStatus);
+    }
+
+    /** Compatibility entry point: Bangle.js-only hello/status. */
     public void sendHelloAndCaps() {
-        io.execute(() -> {
-            try {
-                nusGattServer.send(ProtocolCodec.hello("Gadgetbridge Watch", "H20/M99", BuildConfig.VERSION_NAME));
-                nusGattServer.send(ProtocolCodec.caps(buildCapsJson()));
-            } catch (Exception e) {
-                Log.w(TAG, "hello/caps send failed", e);
+        sendBangleHelloStatusBestEffort();
+    }
+
+    private void sendBangleHelloStatus() {
+        try {
+            if (bangleJsCompat == null) return;
+            bangleJsCompat.sendVer(BuildConfig.VERSION_NAME, "H20/M99-Android");
+            int bat = batteryCollector != null ? batteryCollector.getLastLevel() : -1;
+            boolean chg = batteryCollector != null && batteryCollector.isCharging();
+            if (bat < 0) {
+                // fallback: read sticky battery intent
+                try {
+                    android.content.Intent i = registerReceiver(null, new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED));
+                    if (i != null) {
+                        int level = i.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1);
+                        int scale = i.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100);
+                        if (level >= 0 && scale > 0) bat = Math.round((level * 100f) / scale);
+                        int plugged = i.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0);
+                        int status = i.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1);
+                        chg = plugged != 0 || status == android.os.BatteryManager.BATTERY_STATUS_CHARGING || status == android.os.BatteryManager.BATTERY_STATUS_FULL;
+                    }
+                } catch (Exception ignored) {}
             }
-        });
+            if (bat >= 0) {
+                bangleJsCompat.sendStatus(bat, chg);
+                log(LogStore.CAT_BATTERY, "Bangle status sent bat=" + bat + " chg=" + (chg ? 1 : 0));
+            } else {
+                log(LogStore.CAT_BATTERY, "Bangle status skipped: battery level unknown");
+            }
+            // Report GPS power as off (no GPS hardware/provider exposed by this app).
+            bangleJsCompat.sendGpsPower(false);
+        } catch (Exception e) {
+            Log.w(TAG, "Bangle hello/status send failed", e);
+        }
     }
 
     private JSONObject buildSensorIntervalsJson() {
@@ -924,6 +1247,9 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
             f.put("alarm_sync", true);
             f.put("reminder_sync", "receive_store_list");
             f.put("calendar_sync", "receive_store_list");
+            f.put("canned_responses_sync", "receive_store_list");
+            f.put("canned_responses_count", getLastCannedMessagesCount());
+            f.put("canned_responses_last_ts", getLastCannedMessagesTs());
         } catch (Exception ignored) { }
         return f;
     }
@@ -934,7 +1260,7 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
 
     private JSONObject buildCapsJson() throws Exception {
         JSONObject caps = sensorRegistry != null
-                ? sensorRegistry.buildCapsPayload("Gadgetbridge Watch", "H20/M99", BuildConfig.VERSION_NAME)
+                ? sensorRegistry.buildCapsPayload("Bangle.js Android Watch", "H20/M99", BuildConfig.VERSION_NAME)
                 : new JSONObject();
         caps.put("version_code", BuildConfig.VERSION_CODE);
         caps.put("protocol_version", Envelope.VERSION);
@@ -945,14 +1271,36 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
 
     public JSONObject getLastMusicInfo() { return lastMusicInfo; }
     public JSONObject getLastMusicState() { return lastMusicState; }
+    public Double getLastPhoneVolume() { return lastPhoneVolume; }
     public JSONObject getLastWeatherPayload() { return lastWeatherPayload; }
     public JSONObject getLastNavigationPayload() { return lastNavigationPayload; }
     public JSONObject getLastAlarmSyncPayload() { return lastAlarmSyncPayload; }
     public JSONObject getLastAlarmSyncStatus() { return lastAlarmSyncStatus; }
     public JSONObject getLastReminderSyncPayload() { return lastReminderSyncPayload; }
     public JSONObject getLastCalendarSyncPayload() { return lastCalendarSyncPayload; }
+    public JSONObject getLastLoyaltyCardsPayload() { return lastLoyaltyCardsPayload; }
     public boolean isFindDeviceActive() { return findDeviceActive; }
     public JSONObject getLastTimeSyncStatus() { return lastTimeSyncStatus; }
+    public org.json.JSONArray getLastCannedMessagesPayload() {
+        if (lastCannedMessagesPayload != null) return lastCannedMessagesPayload;
+        try {
+            String json = getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_LAST_CANNED_JSON, null);
+            if (json != null && !json.trim().isEmpty()) {
+                lastCannedMessagesPayload = new org.json.JSONArray(json);
+                lastCannedMessagesTs = getSharedPreferences(PREFS, MODE_PRIVATE).getLong(PREF_LAST_CANNED_TS, 0L);
+            }
+        } catch (Exception ignored) { }
+        return lastCannedMessagesPayload;
+    }
+    public long getLastCannedMessagesTs() {
+        if (lastCannedMessagesTs > 0) return lastCannedMessagesTs;
+        lastCannedMessagesTs = getSharedPreferences(PREFS, MODE_PRIVATE).getLong(PREF_LAST_CANNED_TS, 0L);
+        return lastCannedMessagesTs;
+    }
+    public int getLastCannedMessagesCount() {
+        org.json.JSONArray arr = getLastCannedMessagesPayload();
+        return arr != null ? arr.length() : 0;
+    }
     public long getLastWeatherReceivedTs() {
         return getSharedPreferences(PREFS, MODE_PRIVATE).getLong(PREF_LAST_WEATHER_TS, 0L);
     }
@@ -960,24 +1308,84 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
         return getSharedPreferences(PREFS, MODE_PRIVATE).getLong(PREF_LAST_NAVIGATION_TS, 0L);
     }
 
+    private String lastMusicCmdSent = null;
+    private long lastMusicCmdSentMs = 0L;
+
     public boolean sendMusicCmdToPhone(String action, JSONObject extra) {
         try {
-            nusGattServer.send(ProtocolCodec.musicCmd(action, extra));
-            log(LogStore.CAT_GENERAL, "music_cmd sent: " + action);
-            return true;
+            if (action == null) return false;
+            String norm = action.trim().toLowerCase(java.util.Locale.US);
+            if (norm.isEmpty()) return false;
+            long now = System.currentTimeMillis();
+            // Small debounce only to collapse accidental duplicate callbacks (not intentional presses).
+            if ((now - lastMusicCmdSentMs) < 120) {
+                log(LogStore.CAT_GENERAL, "Bangle music cmd suppressed (debounce): " + norm);
+                return true;
+            }
+            if (bangleJsCompat != null) {
+                boolean ok = bangleJsCompat.sendMusic(norm);
+                lastMusicCmdSent = norm;
+                lastMusicCmdSentMs = now;
+                if (ok) {
+                    log(LogStore.CAT_GENERAL, "Bangle music cmd sent: " + norm);
+                } else {
+                    log(LogStore.CAT_GENERAL, "Bangle music cmd NOT delivered (TX not ready/failed): " + norm);
+                }
+                return ok;
+            }
         } catch (Exception e) {
-            log(LogStore.CAT_GENERAL, "music_cmd send failed: " + e.getMessage());
-            return false;
+            log(LogStore.CAT_GENERAL, "Bangle music_cmd send failed: " + e.getMessage());
         }
+        return false;
     }
 
     public boolean sendNotificationDismissToPhone(int id, String action) {
         try {
-            nusGattServer.send(ProtocolCodec.notificationDismiss(id, action));
-            log(LogStore.CAT_NOTIFICATION, "notification_dismiss sent id=" + id + " action=" + action);
+            if (bangleJsCompat != null) {
+                String bAction = (action == null) ? "DISMISS" : action.trim().toUpperCase(java.util.Locale.US);
+                if (bAction.isEmpty()) bAction = "DISMISS";
+                bangleJsCompat.sendNotifyControl(bAction, id);
+                log(LogStore.CAT_NOTIFICATION, "Bangle notify control sent n=" + bAction + " id=" + id);
+                return true;
+            }
+        } catch (Exception e) {
+            log(LogStore.CAT_NOTIFICATION, "Bangle notify control send failed: " + e.getMessage());
+        }
+        return false;
+    }
+
+    public boolean sendBangleNotifyOpen(int id) {
+        try {
+            if (bangleJsCompat == null) return false;
+            bangleJsCompat.sendNotifyControl("OPEN", id);
+            log(LogStore.CAT_NOTIFICATION, "Bangle notify OPEN sent id=" + id);
             return true;
         } catch (Exception e) {
-            log(LogStore.CAT_NOTIFICATION, "notification_dismiss send failed: " + e.getMessage());
+            log(LogStore.CAT_NOTIFICATION, "Bangle notify OPEN failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    public boolean sendBangleCallCommand(String action) {
+        try {
+            if (bangleJsCompat == null || action == null) return false;
+            bangleJsCompat.sendCall(action.toLowerCase(java.util.Locale.US));
+            log(LogStore.CAT_GENERAL, "Bangle call cmd sent: " + action);
+            return true;
+        } catch (Exception e) {
+            log(LogStore.CAT_GENERAL, "Bangle call cmd send failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    public boolean sendBangleFindPhone(boolean start) {
+        try {
+            if (bangleJsCompat == null) return false;
+            bangleJsCompat.sendFindPhone(start);
+            log(LogStore.CAT_GENERAL, "Bangle findPhone sent start=" + start);
+            return true;
+        } catch (Exception e) {
+            log(LogStore.CAT_GENERAL, "Bangle findPhone send failed: " + e.getMessage());
             return false;
         }
     }
@@ -1075,13 +1483,12 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
         onLog("RefreshAll: user-triggered refresh started");
         io.execute(() -> {
             try {
-                onLog("RefreshAll: sending hello/caps");
-                nusGattServer.send(ProtocolCodec.hello("Gadgetbridge Watch", "H20/M99", BuildConfig.VERSION_NAME));
-                nusGattServer.send(ProtocolCodec.caps(buildCapsJson()));
-                onLog("RefreshAll: hello/caps sent");
+                onLog("RefreshAll: sending Bangle ver/status");
+                sendBangleHelloStatus();
+                onLog("RefreshAll: hello/status sent");
             } catch (Exception e) {
-                onLog("RefreshAll: hello/caps failed: " + e.getMessage());
-                Log.w(TAG, "RefreshAll hello/caps failed", e);
+                onLog("RefreshAll: hello/status failed: " + e.getMessage());
+                Log.w(TAG, "RefreshAll hello/status failed", e);
             }
 
             if (sensorRegistry == null) {
@@ -1138,6 +1545,194 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
         });
     }
 
+    /** For debug/testing: simulate a media-button action (same path as MediaSession callback). */
+    private String mapMediaKeyToAction(int key) {
+        switch (key) {
+            // M99/watch hardware often exposes a single toggle button as PLAY/PAUSE/PLAY_PAUSE.
+            // Treat all play/pause-like keys as toggle to avoid inverted/stuck state on ROMs.
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_HEADSETHOOK:
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_STOP:
+                return "playpause";
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+                return "next";
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                return "previous";
+            case KeyEvent.KEYCODE_VOLUME_UP:
+                return "volumeup";
+            case KeyEvent.KEYCODE_VOLUME_DOWN:
+                return "volumedown";
+            default:
+                return null;
+        }
+    }
+
+    private void handleMediaButtonAction(String action, int keyCode, String source) {
+        if (action == null) return;
+        String norm = action.trim().toLowerCase(java.util.Locale.US);
+        if (norm.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        // Debounce protects against double delivery (ACTION_MEDIA_BUTTON intent + MediaSession callback)
+        // and against ROM key-repeat storms, but must not block intentional quick presses.
+        if (now - lastMediaButtonSentMs < 150) {
+            log(LogStore.CAT_GENERAL, "Media button suppressed (debounce): " + norm + " src=" + source + " key=" + keyCode);
+            return;
+        }
+        lastMediaButtonSentMs = now;
+        log(LogStore.CAT_GENERAL, "Media button -> music cmd: " + norm + " src=" + source + " key=" + keyCode);
+        boolean ok = sendMusicCmdToPhone(norm, null);
+        if (!ok) log(LogStore.CAT_GENERAL, "Media button music cmd failed (service/bangle not ready)");
+        // IMPORTANT: do not force MediaSession playback state from outgoing commands.
+        // Forcing local state can create callback/transport feedback loops on some ROMs.
+        // Playback state/metadata are refreshed from actual musicstate/musicinfo received from phone.
+    }
+
+    public boolean simulateMediaButtonAction(String action) {
+        if (action == null) return false;
+        String a = action.trim().toLowerCase(java.util.Locale.US);
+        handleMediaButtonAction(a, -1, "simulate");
+        return true;
+    }
+
+    private void handleMediaButtonIntent(Intent intent) {
+        try {
+            if (intent == null) return;
+            KeyEvent ev = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+            if (ev == null) {
+                log(LogStore.CAT_GENERAL, "ACTION_MEDIA_BUTTON received without KeyEvent");
+                return;
+            }
+            if (ev.getAction() != KeyEvent.ACTION_DOWN) return; // ignore UP/repeats
+            if (ev.getRepeatCount() > 0) return;
+            int key = ev.getKeyCode();
+            String action = mapMediaKeyToAction(key);
+            if (action == null) {
+                log(LogStore.CAT_GENERAL, "ACTION_MEDIA_BUTTON ignored key=" + key);
+                return;
+            }
+            if (mediaSession == null) initMediaSession();
+            // Handle directly. Debounce in handleMediaButtonAction() prevents double-send when both
+            // ACTION_MEDIA_BUTTON intent delivery and MediaSession callback fire for the same press.
+            handleMediaButtonAction(action, key, "ACTION_MEDIA_BUTTON");
+        } catch (Exception e) {
+            Log.w(TAG, "handleMediaButtonIntent failed", e);
+            log(LogStore.CAT_GENERAL, "ACTION_MEDIA_BUTTON handle failed: " + e.getMessage());
+        }
+    }
+
+    private void initMediaSession() {
+        try {
+            if (mediaSession != null) return;
+            mediaSession = new MediaSession(this, "GBWMusicButtons");
+            mediaSession.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
+            try {
+                Intent mbrIntent = new Intent(Intent.ACTION_MEDIA_BUTTON);
+                mbrIntent.setClass(this, MediaButtonReceiver.class);
+                android.app.PendingIntent mbrPi = android.app.PendingIntent.getBroadcast(
+                        this, 0, mbrIntent,
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? android.app.PendingIntent.FLAG_IMMUTABLE : 0));
+                mediaSession.setMediaButtonReceiver(mbrPi);
+            } catch (Exception e) {
+                Log.w(TAG, "setMediaButtonReceiver failed", e);
+            }
+            mediaSession.setCallback(new MediaSession.Callback() {
+                @Override public void onPlay() { handleMediaButtonAction("playpause", KeyEvent.KEYCODE_MEDIA_PLAY, "callback:onPlay"); }
+                @Override public void onPause() { handleMediaButtonAction("playpause", KeyEvent.KEYCODE_MEDIA_PAUSE, "callback:onPause"); }
+                @Override public void onSkipToNext() { handleMediaButtonAction("next", KeyEvent.KEYCODE_MEDIA_NEXT, "callback:onSkipToNext"); }
+                @Override public void onSkipToPrevious() { handleMediaButtonAction("previous", KeyEvent.KEYCODE_MEDIA_PREVIOUS, "callback:onSkipToPrevious"); }
+                @Override public void onStop() { handleMediaButtonAction("playpause", KeyEvent.KEYCODE_MEDIA_STOP, "callback:onStop"); }
+                @Override
+                public boolean onMediaButtonEvent(Intent mediaButtonIntent) {
+                    if (mediaButtonIntent == null) return super.onMediaButtonEvent(mediaButtonIntent);
+                    KeyEvent ev = mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+                    if (ev == null) return super.onMediaButtonEvent(mediaButtonIntent);
+                    // Consume UP/repeats so they don't trigger transport callbacks.
+                    if (ev.getAction() != KeyEvent.ACTION_DOWN) return true;
+                    if (ev.getRepeatCount() > 0) return true;
+                    int key = ev.getKeyCode();
+                    String action = mapMediaKeyToAction(key);
+                    if (action == null) return super.onMediaButtonEvent(mediaButtonIntent);
+                    handleMediaButtonAction(action, key, "mediaSessionCallback");
+                    return true;
+                }
+            });
+            updateMediaSessionPlaybackState(false);
+            try { mediaSession.setActive(true); } catch (Exception ignored) {}
+            updateMediaSessionMetadataFromMusic();
+            log(LogStore.CAT_GENERAL, "MediaSession initialized for system media button -> Bangle music control");
+        } catch (Exception e) {
+            Log.w(TAG, "MediaSession init failed", e);
+            log(LogStore.CAT_GENERAL, "MediaSession init failed: " + e.getMessage());
+        }
+    }
+
+
+    private void releaseMediaSession() {
+        try {
+            if (mediaSession != null) {
+                try { mediaSession.setActive(false); } catch (Exception ignored) {}
+                try { mediaSession.release(); } catch (Exception ignored) {}
+            }
+        } catch (Exception ignored) {
+        } finally {
+            mediaSession = null;
+        }
+    }
+
+    private void updateMediaSessionPlaybackState(boolean playing) {
+        try {
+            if (mediaSession == null) initMediaSession();
+            if (mediaSession == null) return;
+            long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
+                    | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_STOP;
+            PlaybackState state = new PlaybackState.Builder()
+                    .setActions(actions)
+                    .setState(playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                            PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f)
+                    .build();
+            mediaSession.setPlaybackState(state);
+        } catch (Exception e) {
+            Log.w(TAG, "updateMediaSessionPlaybackState failed", e);
+        }
+    }
+
+    private void updateMediaSessionMetadataFromMusic() {
+        try {
+            if (mediaSession == null) initMediaSession();
+            if (mediaSession == null) return;
+            JSONObject info = lastMusicInfo;
+            JSONObject st = lastMusicState;
+            MediaMetadata.Builder mb = new MediaMetadata.Builder();
+            String title = info != null ? info.optString("track", "") : "";
+            String artist = info != null ? info.optString("artist", "") : "";
+            String album = info != null ? info.optString("album", "") : "";
+            if (title != null && !title.trim().isEmpty()) mb.putString(MediaMetadata.METADATA_KEY_TITLE, title);
+            if (artist != null && !artist.trim().isEmpty()) mb.putString(MediaMetadata.METADATA_KEY_ARTIST, artist);
+            if (album != null && !album.trim().isEmpty()) mb.putString(MediaMetadata.METADATA_KEY_ALBUM, album);
+            mediaSession.setMetadata(mb.build());
+
+            boolean playing = false;
+            if (st != null) {
+                Object raw = st.opt("state");
+                if (raw == null) raw = st.opt("playback_state");
+                if (raw instanceof Number) {
+                    int sVal = ((Number) raw).intValue();
+                    // Bangle/app numeric mapping: 1=playing, 2=paused, 3=stopped
+                    playing = (sVal == 1);
+                } else if (raw != null) {
+                    String sv = String.valueOf(raw).trim().toLowerCase(java.util.Locale.US);
+                    // Gadgetbridge BangleJS sends: "play", "pause", "stop"
+                    playing = sv.equals("play") || sv.equals("playing") || sv.equals("1") || sv.equals("true");
+                }
+            }
+            updateMediaSessionPlaybackState(playing);
+            updateMusicNotification();
+        } catch (Exception e) {
+            Log.w(TAG, "updateMediaSessionMetadataFromMusic failed", e);
+        }
+    }
     private void loadPersistedExtensionState() {
         try {
             String weatherJson = getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_LAST_WEATHER_JSON, null);
@@ -1192,10 +1787,52 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
 
     private String summarizeNavigation(JSONObject p) {
         if (p == null) return "null";
-        String instruction = p.optString("instruction", "");
-        String distance = p.optString("distance_to_turn", "");
+        String instruction = p.optString("instruction", p.optString("instr", ""));
+        String distance = p.optString("distance_to_turn", p.optString("distance", ""));
         return (instruction.isEmpty() ? "(no instruction)" : instruction)
                 + (distance.isEmpty() ? "" : " [" + distance + "]");
+    }
+
+    private boolean isNavigationActiveState() {
+        JSONObject p = lastNavigationPayload;
+        if (p == null) return false;
+        if (p.has("active")) return p.optBoolean("active", false);
+        String action = p.optString("action", "");
+        if ("stop".equalsIgnoreCase(action) || "clear".equalsIgnoreCase(action) || "end".equalsIgnoreCase(action)) return false;
+        String instr = p.optString("instr", p.optString("instruction", ""));
+        String dist = p.optString("distance", p.optString("distance_to_turn", ""));
+        String eta = p.optString("eta", "");
+        long ts = p.optLong("received_at", getLastNavigationReceivedTs());
+        boolean fresh = ts <= 0 || (System.currentTimeMillis() - ts) < 6 * 60 * 60 * 1000L;
+        return fresh && (!instr.trim().isEmpty() || !dist.trim().isEmpty() || !eta.trim().isEmpty());
+    }
+
+    private void applyPhoneVolumeBestEffort(double volume) {
+        try {
+            android.media.AudioManager am = (android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) {
+                log(LogStore.CAT_GENERAL, "Bangle audio: AudioManager unavailable");
+                return;
+            }
+            int stream = android.media.AudioManager.STREAM_MUSIC;
+            int max = am.getStreamMaxVolume(stream);
+            if (max <= 0) {
+                log(LogStore.CAT_GENERAL, "Bangle audio: invalid max volume");
+                return;
+            }
+            int target;
+            if (volume >= 0 && volume <= 1.0) target = (int) Math.round(volume * max);
+            else if (volume > 1.0 && volume <= 100.0) target = (int) Math.round((volume / 100.0) * max);
+            else target = (int) Math.round(volume); // assume raw index
+            if (target < 0) target = 0;
+            if (target > max) target = max;
+            am.setStreamVolume(stream, target, 0);
+            log(LogStore.CAT_GENERAL, "Bangle audio applied to STREAM_MUSIC index=" + target + "/" + max + " (from " + volume + ")");
+        } catch (SecurityException se) {
+            log(LogStore.CAT_GENERAL, "Bangle audio apply blocked by permission: " + se.getMessage());
+        } catch (Exception e) {
+            log(LogStore.CAT_GENERAL, "Bangle audio apply failed: " + e.getMessage());
+        }
     }
 
     private void showNavigationNotification(JSONObject payload) {
@@ -1260,16 +1897,856 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
 
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "Gadgetbridge Watch", NotificationManager.IMPORTANCE_LOW);
+            NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "Bangle.js Android Watch", NotificationManager.IMPORTANCE_LOW);
             channel.setDescription("BLE sync and sensor collection");
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) nm.createNotificationChannel(channel);
         }
     }
 
+    private class BangleCompatBridge implements BangleJsCompat.Listener {
+        @Override
+        public void onBangleNotify(JSONObject bangleMsg) throws Exception {
+            JSONObject payload = new JSONObject();
+            int id = bangleMsg.optInt("id", (int) (System.currentTimeMillis() & 0x7fffffff));
+            payload.put("id", id);
+            String src = bangleMsg.optString("src", "App");
+            String title = bangleMsg.optString("title", "");
+            String subject = bangleMsg.optString("subject", "");
+            String body = bangleMsg.optString("body", "");
+            String sender = bangleMsg.optString("sender", "");
+            if ((title == null || title.isEmpty()) && subject != null && !subject.isEmpty()) title = subject;
+            if ((body == null || body.isEmpty()) && subject != null && !subject.isEmpty() && !subject.equals(title)) body = subject;
+            payload.put("app_name", src);
+            payload.put("app_id", src);
+            payload.put("title", title);
+            payload.put("body", body);
+            payload.put("sender", sender);
+            payload.put("tel", bangleMsg.optString("tel", ""));
+            payload.put("ts", System.currentTimeMillis());
+            // Preserve Bangle-specific notification metadata (reply/actions) for transparency/debug.
+            if (bangleMsg.has("reply")) payload.put("bangle_reply", bangleMsg.optBoolean("reply", false));
+            if (bangleMsg.has("actions")) payload.put("bangle_actions", bangleMsg.opt("actions"));
+            log(LogStore.CAT_NOTIFICATION, "Bangle notify id=" + id + " src=" + src + " title=" + title
+                    + " reply=" + bangleMsg.optBoolean("reply", false)
+                    + " actions=" + (bangleMsg.optJSONArray("actions") != null ? bangleMsg.optJSONArray("actions").length() : 0));
+            NotificationHelper.showFromPayload(WatchForegroundService.this, payload);
+        }
+
+        @Override
+        public void onBangleNotifyRemove(JSONObject bangleMsg) throws Exception {
+            int id = bangleMsg.optInt("id", -1);
+            if (id >= 0) {
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) nm.cancel(id);
+                log(LogStore.CAT_NOTIFICATION, "Bangle notify- dismissed id=" + id);
+            }
+        }
+
+        @Override
+        public void onBangleMusicInfo(JSONObject bangleMsg) throws Exception {
+            // Store in the same structure used by MusicActivity/UI.
+            JSONObject p = new JSONObject();
+            p.put("artist", bangleMsg.optString("artist", ""));
+            p.put("album", bangleMsg.optString("album", ""));
+            p.put("track", bangleMsg.optString("track", ""));
+            p.put("dur", bangleMsg.optInt("dur", 0));
+            p.put("track_count", bangleMsg.optInt("c", 0));
+            p.put("track_nr", bangleMsg.optInt("n", 0));
+            lastMusicInfo = p;
+            log(LogStore.CAT_GENERAL, "Bangle musicinfo: " + p.optString("track", "") + " - " + p.optString("artist", ""));
+            updateMediaSessionMetadataFromMusic();
+        }
+
+        @Override
+        public void onBangleMusicState(JSONObject bangleMsg) throws Exception {
+            JSONObject p = new JSONObject();
+            // Keep GB's original state string ("play"/"pause"/"stop"/"") for truthful logging/display.
+            String state = bangleMsg.optString("state", "");
+            p.put("state", state);
+            p.put("position", bangleMsg.optInt("position", 0));
+            p.put("shuffle", bangleMsg.optInt("shuffle", 0));
+            p.put("repeat", bangleMsg.optInt("repeat", 0));
+            lastMusicState = p;
+            log(LogStore.CAT_GENERAL, "Bangle musicstate received: " + state
+                    + " pos=" + p.optInt("position", 0)
+                    + " raw=" + bangleMsg);
+            updateMediaSessionMetadataFromMusic();
+        }
+
+        @Override
+        public void onBangleCall(JSONObject bangleMsg) throws Exception {
+            // Map to notification + local state; no fake call actions.
+            String cmd = bangleMsg.optString("cmd", "");
+            String name = bangleMsg.optString("name", "");
+            String number = bangleMsg.optString("number", "");
+            log(LogStore.CAT_GENERAL, "Bangle call cmd=" + cmd + " name=" + name + " number=" + number);
+            if ("incoming".equalsIgnoreCase(cmd) || "start".equalsIgnoreCase(cmd)) {
+                JSONObject payload = new JSONObject();
+                payload.put("id", 900000 + (int) (System.currentTimeMillis() % 10000));
+                payload.put("app_name", "Phone");
+                payload.put("title", name != null && !name.isEmpty() ? name : "Incoming call");
+                payload.put("body", number != null ? number : "");
+                payload.put("ts", System.currentTimeMillis());
+                NotificationHelper.showFromPayload(WatchForegroundService.this, payload);
+            }
+        }
+
+        @Override
+        public void onBangleFind(boolean start) throws Exception {
+            JSONObject p = new JSONObject();
+            p.put("start", start);
+            handleFindDevice(p);
+            // Bangle protocol does not define ack; we keep local behavior.
+        }
+
+        @Override
+        public void onBangleVibrate(int durationMs) throws Exception {
+            try {
+                android.os.Vibrator v = (android.os.Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+                if (v != null) {
+                    long ms = durationMs > 0 ? durationMs : 300;
+                    if (android.os.Build.VERSION.SDK_INT >= 26) {
+                        v.vibrate(android.os.VibrationEffect.createOneShot(ms, android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+                    } else {
+                        v.vibrate(ms);
+                    }
+                }
+            } catch (Exception e) {
+                log(LogStore.CAT_GENERAL, "Bangle vibrate failed: " + e.getMessage());
+            }
+        }
+
+        @Override
+        public void onBangleAlarmSync(JSONArray alarms) throws Exception {
+            JSONObject payload = new JSONObject();
+            JSONArray out = new JSONArray();
+            if (alarms != null) {
+                for (int i = 0; i < alarms.length(); i++) {
+                    JSONObject a = alarms.optJSONObject(i);
+                    if (a == null) continue;
+                    JSONObject o = new JSONObject();
+                    o.put("position", a.has("position") ? a.optInt("position", i) : i);
+                    o.put("hour", a.optInt("h", 0));
+                    o.put("minute", a.optInt("m", 0));
+                    o.put("enabled", a.optBoolean("on", false));
+                    o.put("repetition", a.optInt("rep", 0));
+                    o.put("snooze", true);
+                    out.put(o);
+                }
+            }
+            payload.put("alarms", out);
+            lastAlarmSyncPayload = payload;
+            handleAlarmSync(payload);
+            log(LogStore.CAT_ALARM, "Bangle alarm sync mapped count=" + out.length());
+        }
+
+        @Override
+        public void onBangleCalendarAdd(JSONObject bangleMsg) throws Exception {
+            // Map single event to our calendar_sync format.
+            JSONObject payload = new JSONObject();
+            JSONArray events = new JSONArray();
+            JSONObject ev = new JSONObject();
+            ev.put("id", String.valueOf(bangleMsg.optLong("id", bangleMsg.optInt("id", 0))));
+            ev.put("title", bangleMsg.optString("title", ""));
+            ev.put("description", bangleMsg.optString("description", ""));
+            ev.put("location", bangleMsg.optString("location", ""));
+            ev.put("calName", bangleMsg.optString("calName", ""));
+            ev.put("allDay", bangleMsg.optBoolean("allDay", false));
+            // Bangle uses seconds timestamps
+            long ts = bangleMsg.optLong("timestamp", 0);
+            if (ts > 0 && ts < 100000000000L) ts = ts * 1000L;
+            ev.put("timestamp", ts);
+            int dur = bangleMsg.optInt("durationInSeconds", 0);
+            if (dur > 0) ev.put("end_timestamp", ts + dur * 1000L);
+            events.put(ev);
+            payload.put("events", events);
+            handleCalendarSync(payload);
+            log(LogStore.CAT_GENERAL, "Bangle calendar add id=" + ev.optString("id"));
+        }
+
+        @Override
+        public void onBangleCalendarRemove(JSONObject bangleMsg) throws Exception {
+            try {
+                String eventId = optStringOrNull(bangleMsg, "id");
+                if (eventId == null && bangleMsg != null && bangleMsg.has("id") && !bangleMsg.isNull("id")) {
+                    eventId = String.valueOf(bangleMsg.opt("id"));
+                }
+                String type = optStringOrNull(bangleMsg, "type");
+                if (eventId != null && !eventId.trim().isEmpty()) {
+                    db.watchDao().deleteCalendarEventByEventIdAndType(eventId, type);
+                    log(LogStore.CAT_GENERAL, "Bangle calendar remove applied id=" + eventId + " type=" + type);
+                } else {
+                    log(LogStore.CAT_GENERAL, "Bangle calendar remove ignored (missing id)");
+                }
+            } catch (Exception e) {
+                log(LogStore.CAT_GENERAL, "Bangle calendar remove failed: " + e.getMessage());
+            }
+        }
+
+        @Override
+        public void onBangleWeather(JSONObject bangleMsg) throws Exception {
+            // Store as-is; WeatherActivity can display v1 fields. v2 is kept for debug.
+            JSONObject p = new JSONObject(bangleMsg.toString());
+            p.put("received_at", System.currentTimeMillis());
+            lastWeatherPayload = p;
+            persistWeatherPayload(p);
+            log(LogStore.CAT_GENERAL, "Bangle weather stored keys=" + p.length());
+        }
+
+        @Override
+        public void onBangleSetTime(long epochSeconds, float tzHours) throws Exception {
+            JSONObject p = new JSONObject();
+            p.put("ts", epochSeconds);
+            p.put("tz", tzHours);
+            handleTimeSync(p);
+        }
+
+        @Override
+        public void onBangleIsGpsActive() throws Exception {
+            // Honest response: no GPS provider exposed by this app.
+            if (bangleJsCompat != null) bangleJsCompat.sendGpsPower(false);
+        }
+
+        @Override
+        public void onBangleGps(JSONObject bangleMsg) throws Exception {
+            // GPS from phone is accepted but not used (no navigation engine integration here).
+            log(LogStore.CAT_GENERAL, "Bangle gps packet received (ignored; no GPS consumer)");
+        }
+
+        @Override
+        public void onBangleActFetch(JSONObject bangleMsg) throws Exception {
+            long requestedTs = bangleMsg != null ? bangleMsg.optLong("ts", 0L) : 0L;
+            if (!actFetchActive.compareAndSet(false, true)) {
+                log(LogStore.CAT_GENERAL, "Bangle actfetch busy, ignored ts=" + requestedTs);
+                return;
+            }
+            actFetchCancel.set(false);
+            // Export our own stored samples (vendor Hisport DB is app-private and unreadable).
+            // Runs on a dedicated executor: DB read + many TX messages must not block BLE callbacks.
+            log(LogStore.CAT_GENERAL, "Bangle actfetch requested ts=" + requestedTs);
+            actFetchExecutor.execute(() -> exportActivityHistory(requestedTs));
+        }
+
+        // --------------------- Bangle.js recorder / workout-track export ---------------------
+        // GB asks for the list of recorder logs ("listRecs"), then fetches each log one by one
+        // ("fetchRec"). All work runs on recFetchExecutor so BLE callbacks are never blocked.
+
+        @Override
+        public void onBangleListRecs(JSONObject bangleMsg) throws Exception {
+            recFetchExecutor.execute(() -> {
+                try {
+                    List<ActivitySessionEntity> recent = db != null
+                            ? db.watchDao().getRecentActivitySessions(20) : null;
+                    List<ActivitySessionEntity> closed = new ArrayList<>();
+                    if (recent != null) {
+                        for (ActivitySessionEntity s : recent) {
+                            if (s != null && "closed".equalsIgnoreCase(s.state)
+                                    && s.endTs > 0L && s.startTs > 0L) {
+                                closed.add(s);
+                            }
+                        }
+                    }
+
+                    // The map is the single source of truth for the IDs we advertise, so a
+                    // fetchRec for an unknown/stale id can be answered with an empty end packet.
+                    recSessions.clear();
+                    Set<String> usedIds = new HashSet<>();
+                    JSONArray list = new JSONArray();
+                    for (ActivitySessionEntity s : closed) {
+                        String logId = buildRecLogId(s, usedIds);
+                        recSessions.put(logId, s);
+                        list.put(logId);
+                    }
+
+                    JSONObject out = new JSONObject();
+                    out.put("t", "actTrksList");
+                    out.put("list", list);
+                    boolean sent = bangleJsCompat != null && bangleJsCompat.sendJson(out);
+                    log(LogStore.CAT_GENERAL, "Bangle listRecs -> " + list.length() + " tracks"
+                            + (sent ? "" : " (TX not ready)"));
+                } catch (Exception e) {
+                    Log.w(TAG, "listRecs failed", e);
+                    log(LogStore.CAT_GENERAL, "Bangle listRecs failed: " + e.getMessage());
+                    // Always answer, otherwise GB keeps its busy task until the 5s timeout.
+                    try {
+                        JSONObject out = new JSONObject();
+                        out.put("t", "actTrksList");
+                        out.put("list", new JSONArray());
+                        if (bangleJsCompat != null) bangleJsCompat.sendJson(out);
+                    } catch (Exception ignored) { }
+                }
+            });
+        }
+
+        /** Stable ID: yyyyMMdd from session start + one letter derived from the session id. */
+        private String buildRecLogId(ActivitySessionEntity session, Set<String> usedIds) {
+            String day;
+            try {
+                day = new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date(session.startTs));
+            } catch (Exception e) {
+                day = "19700101";
+            }
+            char primary = (char) ('a' + (int) Math.floorMod(session.id, 26L));
+            String id = day + primary;
+            if (usedIds.add(id)) return id;
+            // Collision on the same day: walk forward to the next free letter.
+            for (int i = 1; i < 26; i++) {
+                char c = (char) ('a' + (int) ((primary - 'a' + i) % 26));
+                id = day + c;
+                if (usedIds.add(id)) return id;
+            }
+            return day + primary; // unreachable with the 20-session limit
+        }
+
+        @Override
+        public void onBangleFetchRec(JSONObject bangleMsg) throws Exception {
+            final String logId = bangleMsg != null ? bangleMsg.optString("id", "") : "";
+            log(LogStore.CAT_GENERAL, "Bangle fetchRec id=" + logId);
+            recFetchExecutor.execute(() -> exportActivityTrack(logId));
+        }
+
+        /**
+         * Builds a GB-recorder-compatible CSV (Time,Heartrate,Steps) from the samples stored
+         * for one activity session and streams it in ordered chunks, always ending with a
+         * "lines"-less packet so GB closes the log and clears its busy task.
+         */
+        private void exportActivityTrack(String logId) {
+            int chunkCnt = 0;
+            try {
+                ActivitySessionEntity session = (logId == null || logId.isEmpty())
+                        ? null : recSessions.get(logId);
+                if (session == null) {
+                    // finally still sends the terminating packet with cnt=0.
+                    log(LogStore.CAT_GENERAL, "Bangle fetchRec id=" + logId + " no session -> empty end");
+                    return;
+                }
+
+                long startTs = session.startTs;
+                long now = System.currentTimeMillis();
+                long endTs = session.endTs > 0L ? session.endTs : now;
+                if (endTs <= startTs) endTs = startTs + 1000L;
+                if (endTs > now) endTs = now;
+
+                List<SampleEntity> samples = db != null
+                        ? db.watchDao().getSamplesInRangeForSensors(
+                                startTs, endTs, Arrays.asList("heart_rate", "steps"), 2000)
+                        : null;
+
+                // Steps are a cumulative counter: subtract the last value BEFORE the session
+                // so GB does not add the whole daily total to this track.
+                long prevSteps = 0L;
+                long prevDay = -1L;
+                try {
+                    SampleEntity base = db != null
+                            ? db.watchDao().getLatestSampleBefore("steps", startTs) : null;
+                    if (base != null && base.valueNum != null && base.valueNum > 0) {
+                        prevSteps = Math.round(base.valueNum);
+                        prevDay = base.ts / 86_400_000L;
+                        log(LogStore.CAT_GENERAL, "Bangle fetchRec id=" + logId
+                                + " step baseline=" + prevSteps + " ts=" + base.ts);
+                    }
+                } catch (Exception ignored) { }
+
+                final long bucketMs = 60_000L;
+                // [hrSum, hrCount, stepDelta]
+                TreeMap<Long, int[]> buckets = new TreeMap<>();
+                if (samples != null) {
+                    for (SampleEntity s : samples) {
+                        if (s == null || s.ts <= 0L) continue;
+                        long key = (s.ts / bucketMs) * bucketMs;
+                        int[] b = buckets.get(key);
+                        if (b == null) {
+                            b = new int[3];
+                            buckets.put(key, b);
+                        }
+                        String sensor = s.sensor == null ? "" : s.sensor;
+                        if ("heart_rate".equals(sensor)) {
+                            if (s.valueNum != null && s.valueNum >= 20 && s.valueNum <= 250) {
+                                b[0] += (int) Math.round(s.valueNum);
+                                b[1]++;
+                            }
+                        } else if ("steps".equals(sensor) && s.valueNum != null && s.valueNum > 0) {
+                            long cur = Math.round(s.valueNum);
+                            long day = s.ts / 86_400_000L;
+                            long delta = (day == prevDay) ? cur - prevSteps : cur;
+                            if (delta < 0L || delta > 10_000L) delta = 0L; // reset/suspicious
+                            b[2] += (int) Math.min(delta, Integer.MAX_VALUE);
+                            prevSteps = cur;
+                            prevDay = day;
+                        }
+                    }
+                }
+
+                // The header goes out once, in the first chunk: GB appends chunks verbatim to
+                // recorder.log<id>.csv and uses the first line as the CSV header.
+                StringBuilder pending = new StringBuilder("Time,Heartrate,Steps\n");
+                int linesInChunk = 0;
+                int rows = 0;
+                for (Map.Entry<Long, int[]> e : buckets.entrySet()) {
+                    int[] b = e.getValue();
+                    int hr = b[1] > 0 ? Math.round((float) b[0] / b[1]) : 0;
+                    long tsMs = e.getKey();
+                    if (tsMs < startTs) tsMs = startTs;
+                    if (tsMs > endTs) tsMs = endTs;
+                    pending.append(tsMs / 1000L).append(',').append(hr).append(',')
+                            .append(b[2]).append('\n');
+                    rows++;
+                    linesInChunk++;
+                    if (linesInChunk >= 20) {
+                        if (!sendActTrkChunk(logId, chunkCnt, pending.toString())) {
+                            log(LogStore.CAT_GENERAL, "Bangle fetchRec id=" + logId
+                                    + " TX failed at chunk " + chunkCnt);
+                            pending.setLength(0);
+                            break; // final packet is still sent below
+                        }
+                        chunkCnt++;
+                        pending.setLength(0);
+                        linesInChunk = 0;
+                        try {
+                            Thread.sleep(100L);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                }
+                if (pending.length() > 0 && linesInChunk > 0) {
+                    if (sendActTrkChunk(logId, chunkCnt, pending.toString())) chunkCnt++;
+                    else log(LogStore.CAT_GENERAL, "Bangle fetchRec id=" + logId
+                            + " TX failed at final chunk " + chunkCnt);
+                }
+                log(LogStore.CAT_GENERAL, "Bangle fetchRec id=" + logId
+                        + " rows=" + rows + " chunks=" + chunkCnt);
+            } catch (Exception e) {
+                Log.w(TAG, "fetchRec export failed", e);
+                log(LogStore.CAT_GENERAL, "Bangle fetchRec id=" + logId + " failed: " + e.getMessage());
+            } finally {
+                // GB requires cnt == last chunk index + 1 and no "lines" to finish the log.
+                sendActTrkEnd(logId, chunkCnt);
+            }
+        }
+
+        private boolean sendActTrkChunk(String logId, int cnt, String lines) {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("t", "actTrk");
+                o.put("log", logId);
+                o.put("cnt", cnt);
+                o.put("lines", lines);
+                return bangleJsCompat != null && bangleJsCompat.sendJson(o);
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        private void sendActTrkEnd(String logId, int cnt) {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("t", "actTrk");
+                o.put("log", logId);
+                o.put("cnt", cnt);
+                if (bangleJsCompat == null || !bangleJsCompat.sendJson(o)) {
+                    log(LogStore.CAT_GENERAL, "Bangle actTrk end NOT delivered id=" + logId
+                            + " cnt=" + cnt);
+                }
+            } catch (Exception e) {
+                log(LogStore.CAT_GENERAL, "Bangle actTrk end failed id=" + logId + ": " + e.getMessage());
+            }
+        }
+
+        private boolean sendActFetchStateResult(String state) {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("t", "actfetch");
+                o.put("state", state);
+                return bangleJsCompat != null && bangleJsCompat.sendJson(o);
+            } catch (Exception ignored) { return false; }
+        }
+
+        private void sendActFetchState(String state) {
+            if (!sendActFetchStateResult(state)) {
+                log(LogStore.CAT_GENERAL, "Bangle actfetch " + state + " NOT delivered (TX not ready)");
+            }
+        }
+
+        /** Bucketed history export: heart-rate average + step deltas + movement per bucket. */
+        private void exportActivityHistory(long requestedTs) {
+            final long BUCKET_MS = 180_000L;          // > GB's +/-120s merge window
+            final int MAX_ROWS = 3000;
+            final int MAX_BUCKETS = 400;
+            final long MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L;
+            final long SEND_INTERVAL_MS = 100L;       // throttle BLE notifications
+
+            try {
+                long now = System.currentTimeMillis();
+                long from = requestedTs;
+                if (from <= 0L || from > now) from = now - 24L * 60L * 60L * 1000L;
+                // GB saves lastSync = now-60s; keep a little overlap to avoid boundary gaps.
+                if (from > SEND_INTERVAL_MS) from -= 60_000L;
+                if (from < now - MAX_AGE_MS) from = now - MAX_AGE_MS;
+
+                List<SampleEntity> rows = db != null
+                        ? db.watchDao().getSamplesInRangeForSensors(
+                                from, now,
+                                Arrays.asList("heart_rate", "steps", "activity"),
+                                MAX_ROWS)
+                        : null;
+
+                if (rows == null || rows.isEmpty()) {
+                    log(LogStore.CAT_GENERAL, "Bangle actfetch: no samples in range (" + from + ".." + now + ")");
+                    return;
+                }
+                if (!sendActFetchStateResult("start")) {
+                    log(LogStore.CAT_GENERAL, "Bangle actfetch: cannot send start (TX not ready)");
+                    return;
+                }
+
+                // Accumulate per time bucket while walking rows oldest-first.
+                // b = [hrSum, hrCount, stepDelta, mov]
+                TreeMap<Long, int[]> buckets = new TreeMap<>();
+
+                // CRITICAL: steps are a cumulative daily counter. If the window starts mid-day,
+                // the first sample must be a DELTA from the last value BEFORE the window,
+                // otherwise GB sums the whole daily total again on every fetch.
+                long prevSteps = 0L;
+                long prevDay = -1L;
+                try {
+                    SampleEntity base = db != null ? db.watchDao().getLatestSampleBefore("steps", from) : null;
+                    if (base != null && base.valueNum != null && base.valueNum > 0) {
+                        prevSteps = Math.round(base.valueNum);
+                        prevDay = base.ts / 86_400_000L;
+                        log(LogStore.CAT_GENERAL, "Bangle actfetch step baseline=" + prevSteps + " ts=" + base.ts);
+                    }
+                } catch (Exception ignored) { }
+
+                for (SampleEntity s : rows) {
+                    if (actFetchCancel.get()) break;
+                    if (s == null || s.ts <= 0L) continue;
+                    long key = (s.ts / BUCKET_MS) * BUCKET_MS;
+                    int[] b = buckets.get(key);
+                    if (b == null) {
+                        b = new int[4];
+                        buckets.put(key, b);
+                    }
+                    String sensor = s.sensor == null ? "" : s.sensor;
+                    if ("heart_rate".equals(sensor)) {
+                        if (s.valueNum != null && s.valueNum >= 20 && s.valueNum <= 250) {
+                            b[0] += (int) Math.round(s.valueNum);
+                            b[1]++;
+                        }
+                    } else if ("steps".equals(sensor)) {
+                        if (s.valueNum != null && s.valueNum > 0) {
+                            long cur = Math.round(s.valueNum);
+                            long day = s.ts / 86_400_000L;
+                            long delta = (day == prevDay) ? cur - prevSteps : cur;
+                            if (delta < 0L || delta > 10_000L) delta = 0L; // reset/suspicious
+                            b[2] += (int) Math.min(delta, Integer.MAX_VALUE);
+                            prevSteps = cur;
+                            prevDay = day;
+                        }
+                    } else if ("activity".equals(sensor) && s.valueText != null) {
+                        String st = s.valueText.toLowerCase();
+                        int mov = st.contains("run") ? 200 : st.contains("walk") ? 120 : st.contains("still") ? 20 : 50;
+                        b[3] = Math.max(b[3], mov);
+                    }
+                }
+
+                int sent = 0;
+                for (Map.Entry<Long, int[]> e : buckets.entrySet()) {
+                    if (actFetchCancel.get() || sent >= MAX_BUCKETS) break;
+                    int[] b = e.getValue();
+                    int hr = b[1] > 0 ? Math.round((float) b[0] / b[1]) : 0;
+                    // Deterministic anchor: repeated exports of the same bucket must hit the
+                    // same GB sample (upsert within +/-120s) instead of creating duplicates.
+                    long ts = e.getKey() + BUCKET_MS / 2L;
+                    if (ts > now) ts = now;
+                    if (hr == 0 && b[2] == 0 && b[3] == 0) continue;
+                    if (bangleJsCompat == null || !bangleJsCompat.sendActivityAt(hr, b[2], b[3], ts)) {
+                        log(LogStore.CAT_GENERAL, "Bangle actfetch: TX failed at " + ts);
+                        break;
+                    }
+                    sent++;
+                    try { Thread.sleep(SEND_INTERVAL_MS); } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                log(LogStore.CAT_GENERAL, "Bangle actfetch exported rows=" + rows.size()
+                        + " buckets=" + sent + " cancelled=" + actFetchCancel.get()
+                        + " from=" + from + " to=" + now);
+            } catch (Exception e) {
+                Log.w(TAG, "actfetch export failed", e);
+                log(LogStore.CAT_GENERAL, "Bangle actfetch export failed: " + e.getMessage());
+            } finally {
+                sendActFetchState("end");
+                actFetchCancel.set(false);
+                actFetchActive.set(false);
+            }
+        }
+
+        @Override
+        public void onBangleActRealtimeConfig(JSONObject bangleMsg) throws Exception {
+            // GB sends hrm/stp as JSON booleans (true/false). org.json optInt() returns default for
+            // booleans, so accept bool/int/string to avoid silently ignoring realtime enable.
+            bangleRealtimeHrm = optBoolish(bangleMsg, "hrm");
+            bangleRealtimeStep = optBoolish(bangleMsg, "stp");
+            log(LogStore.CAT_GENERAL, "Bangle realtime config hrm=" + bangleRealtimeHrm + " stp=" + bangleRealtimeStep
+                    + " (raw hrm=" + (bangleMsg != null ? bangleMsg.opt("hrm") : null)
+                    + " stp=" + (bangleMsg != null ? bangleMsg.opt("stp") : null) + ")");
+            // Send an immediate snapshot so GB gets data without waiting for next sensor tick.
+            if (bangleJsCompat != null && (bangleRealtimeHrm || bangleRealtimeStep)) {
+                bangleJsCompat.sendActivityRealtime(lastBangleHr, lastBangleSteps, 0);
+            }
+        }
+
+        @Override
+        public void onBangleAccelSender(JSONObject bangleMsg) throws Exception {
+            // Accelerometer streaming to SleepAsAndroid not implemented in this build.
+            log(LogStore.CAT_GENERAL, "Bangle accelsender requested (not implemented)");
+        }
+
+        @Override
+        public void onBangleHttp(JSONObject bangleMsg) throws Exception {
+            // We do not proxy HTTP requests. If GB sends an HTTP response (t:http,id,resp/err), log it.
+            if (bangleMsg != null && (bangleMsg.has("resp") || bangleMsg.has("err"))) {
+                String id = bangleMsg.optString("id", "");
+                String err = bangleMsg.optString("err", "");
+                String resp = bangleMsg.optString("resp", "");
+                String preview = err != null && !err.isEmpty() ? ("err=" + err) : ("respLen=" + (resp != null ? resp.length() : 0));
+                log(LogStore.CAT_GENERAL, "Bangle http response received id=" + id + " " + preview);
+            } else {
+                String url = bangleMsg != null ? bangleMsg.optString("url", "") : "";
+                log(LogStore.CAT_GENERAL, "Bangle http request received (proxy not supported, no network fetch performed) url=" + url);
+            }
+        }
+
+        @Override
+        public void onBangleCannedMessages(JSONArray messages) throws Exception {
+            int count = (messages != null ? messages.length() : 0);
+            long now = System.currentTimeMillis();
+            try {
+                JSONArray safe = messages != null ? messages : new JSONArray();
+                lastCannedMessagesPayload = safe;
+                lastCannedMessagesTs = now;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString(PREF_LAST_CANNED_JSON, safe.toString())
+                        .putLong(PREF_LAST_CANNED_TS, now)
+                        .apply();
+            } catch (Exception e) {
+                log(LogStore.CAT_GENERAL, "Bangle canned responses store failed: " + e.getMessage());
+            }
+            log(LogStore.CAT_GENERAL, "Bangle canned responses received/stored count=" + count);
+        }
+
+        @Override
+        public void onBangleLoyaltyCards(JSONArray cards) throws Exception {
+            // Gadgetbridge sends the full supported set in one message (Catima/FossWallet),
+            // so this is a snapshot replace, not an incremental merge.
+            long now = System.currentTimeMillis();
+            try {
+                if (cards == null) {
+                    // Malformed/missing "d": do not wipe existing cards.
+                    log(LogStore.CAT_GENERAL, "Bangle cards received without d array (ignored)");
+                    return;
+                }
+                List<LoyaltyCardEntity> stored = new java.util.ArrayList<>();
+                for (int i = 0; i < cards.length(); i++) {
+                    JSONObject card = cards.optJSONObject(i);
+                    if (card == null) continue;
+                    LoyaltyCardEntity e = new LoyaltyCardEntity();
+                    e.cardId = optStringOrNull(card, "id");
+                    e.name = optStringOrNull(card, "name");
+                    e.value = optStringOrNull(card, "value");
+                    e.type = optStringOrNull(card, "type");
+                    e.expiration = optLongObj(card, "expiration");
+                    if (card.has("color") && !card.isNull("color")) e.color = card.optInt("color");
+                    e.balance = optStringOrNull(card, "balance");
+                    e.note = optStringOrNull(card, "note");
+                    e.rawJson = card.toString();
+                    e.updatedTs = now;
+                    stored.add(e);
+                }
+                db.watchDao().replaceAllLoyaltyCards(stored);
+
+                JSONObject payload = new JSONObject();
+                payload.put("t", "cards");
+                payload.put("d", cards);
+                payload.put("received_at", now);
+                lastLoyaltyCardsPayload = payload;
+
+                log(LogStore.CAT_GENERAL, "Bangle loyalty cards stored=" + stored.size());
+            } catch (Exception e) {
+                Log.w(TAG, "Bangle loyalty cards persist failed", e);
+                log(LogStore.CAT_GENERAL, "Bangle loyalty cards persist failed: " + e.getMessage());
+            }
+        }
+
+        @Override
+        public void onBangleNav(JSONObject bangleMsg) throws Exception {
+            // Same shape as our existing navigation payload (GB sends t:"nav", instr, distance, action, eta)
+            JSONObject p = new JSONObject(bangleMsg.toString());
+            p.put("received_at", System.currentTimeMillis());
+            lastNavigationPayload = p;
+            persistNavigationPayload(p);
+            log(LogStore.CAT_GENERAL, "Bangle nav stored: " + p.optString("instr", ""));
+        }
+
+        @Override
+        public void onBangleIsNavigationActive() throws Exception {
+            boolean active = isNavigationActiveState();
+            if (bangleJsCompat != null) bangleJsCompat.sendNavigationActive(active);
+            log(LogStore.CAT_GENERAL, "Bangle is_navigation_active requested -> " + active);
+        }
+
+        @Override
+        public void onBangleAudio(double volume) throws Exception {
+            lastPhoneVolume = volume;
+            log(LogStore.CAT_GENERAL, "Bangle audio volume stored: " + volume);
+            applyPhoneVolumeBestEffort(volume);
+        }
+
+        @Override
+        public void onBangleRawCommand(String command) throws Exception {
+            log(LogStore.CAT_GENERAL, "Bangle raw command ignored: " + command);
+        }
+
+        @Override
+        public void onBangleLog(String msg) {
+            LogStore.getInstance().add(LogStore.CAT_GENERAL, msg);
+        }
+    }
+
+    private static boolean optBoolish(JSONObject o, String key) {
+        if (o == null) return false;
+        Object v = o.opt(key);
+        if (v == null || v == JSONObject.NULL) return false;
+        if (v instanceof Boolean) return (Boolean) v;
+        if (v instanceof Number) return ((Number) v).intValue() != 0;
+        if (v instanceof String) {
+            String s = ((String) v).trim().toLowerCase();
+            return "1".equals(s) || "true".equals(s) || "yes".equals(s);
+        }
+        return false;
+    }
+
+    private void sendBangleRealtimeForReading(SensorReading reading) {
+        if (bangleJsCompat == null || reading == null || reading.sensor == null) return;
+        try {
+            if ("battery".equals(reading.sensor) && reading.valueNum != null) {
+                int pct = (int) Math.round(reading.valueNum);
+                boolean chg = batteryCollector != null && batteryCollector.isCharging();
+                bangleJsCompat.sendStatus(pct, chg);
+                return;
+            }
+            boolean changed = false;
+            if ("heart_rate".equals(reading.sensor) && reading.valueNum != null) {
+                lastBangleHr = (int) Math.round(reading.valueNum);
+                if (bangleRealtimeHrm) bangleJsCompat.sendActivityRealtime(lastBangleHr, lastBangleSteps, 0);
+                changed = lastBangleHr > 0;
+            } else if ("steps".equals(reading.sensor) && reading.valueNum != null) {
+                lastBangleSteps = (int) Math.round(reading.valueNum);
+                if (bangleRealtimeStep) bangleJsCompat.sendActivityRealtime(lastBangleHr, lastBangleSteps, 0);
+                changed = lastBangleSteps > 0;
+            } else if ("activity".equals(reading.sensor) && reading.state != null) {
+                // Map simple activity state to movement-ish value (0..255) for Bangle.js act.
+                int mov = 0;
+                String st = reading.state.toLowerCase();
+                if (st.contains("run")) mov = 200;
+                else if (st.contains("walk")) mov = 120;
+                else if (st.contains("still")) mov = 20;
+                else mov = 50;
+                bangleJsCompat.sendActivityRealtime(lastBangleHr, lastBangleSteps, mov);
+                changed = true;
+            } else {
+                return;
+            }
+
+            // Also emit a throttled non-realtime activity sample so Gadgetbridge stores it in DB
+            // (GB persists act samples only when rt!=1). Realtime alone is not enough for history.
+            if (changed) {
+                long now = System.currentTimeMillis();
+                if (now - lastBangleStoredActMs >= BANGLE_STORED_ACT_INTERVAL_MS) {
+                    lastBangleStoredActMs = now;
+                    bangleJsCompat.sendActivity(lastBangleHr, lastBangleSteps, 0, false);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Bangle realtime send failed", e);
+        }
+    }
+
+    private PendingIntent mediaActionPendingIntent(String action) {
+        Intent i = new Intent(this, WatchForegroundService.class).setAction(action);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+        return PendingIntent.getService(this, action.hashCode(), i, flags);
+    }
+
+    private void updateMusicNotification() {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            nm.notify(NOTIF_ID, buildNotification("Bangle.js Android Watch running"));
+        } catch (Exception e) {
+            Log.w(TAG, "updateMusicNotification failed", e);
+        }
+    }
+
     private Notification buildNotification(String text) {
+        // If we have MediaSession, show a media-style notification with transport controls.
+        try {
+            if (mediaSession != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                String title = "Nessuna traccia";
+                String artist = "";
+                boolean playing = false;
+                JSONObject info = lastMusicInfo;
+                JSONObject st = lastMusicState;
+                if (info != null) {
+                    String tr = info.optString("track", "").trim();
+                    String ar = info.optString("artist", "").trim();
+                    if (!tr.isEmpty()) title = tr;
+                    if (!ar.isEmpty()) artist = ar;
+                }
+                if (st != null) {
+                    Object raw = st.opt("state");
+                    if (raw == null) raw = st.opt("playback_state");
+                    if (raw instanceof Number) playing = (((Number) raw).intValue() == 1);
+                    else if (raw != null) {
+                        String sv = String.valueOf(raw).trim().toLowerCase(java.util.Locale.US);
+                        playing = sv.equals("play") || sv.equals("playing") || sv.equals("1") || sv.equals("true");
+                    }
+                }
+                Notification.Action prev = new Notification.Action.Builder(
+                        android.R.drawable.ic_media_previous, "Prev", mediaActionPendingIntent(ACTION_MEDIA_PREV)).build();
+                Notification.Action playPause = new Notification.Action.Builder(
+                        playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                        playing ? "Pausa" : "Play",
+                        mediaActionPendingIntent(ACTION_MEDIA_PLAYPAUSE)).build();
+                Notification.Action next = new Notification.Action.Builder(
+                        android.R.drawable.ic_media_next, "Next", mediaActionPendingIntent(ACTION_MEDIA_NEXT)).build();
+
+                Notification.Builder b = new Notification.Builder(this, CHANNEL_ID)
+                        .setContentTitle(title)
+                        .setContentText(artist.isEmpty() ? text : artist)
+                        .setSubText("M99 Music")
+                        .setSmallIcon(android.R.drawable.ic_media_play)
+                        .setOngoing(true)
+                        .setVisibility(Notification.VISIBILITY_PUBLIC)
+                        .setOnlyAlertOnce(true)
+                        .addAction(prev)
+                        .addAction(playPause)
+                        .addAction(next)
+                        .setStyle(new Notification.MediaStyle()
+                                .setMediaSession(mediaSession.getSessionToken())
+                                .setShowActionsInCompactView(0, 1, 2));
+                return b.build();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "build media notification failed, fallback", e);
+        }
         return new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle("Gadgetbridge Watch")
+                .setContentTitle("Bangle.js Android Watch")
                 .setContentText(text)
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
                 .setOngoing(true)

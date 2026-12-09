@@ -26,6 +26,7 @@ public class BatteryCollector implements SensorCollector {
     private BroadcastReceiver receiver;
     private long lastEmitMs = 0;
     private volatile Boolean lastCharging = null;
+    private volatile int lastLevel = -1;
     private volatile ChargingListener chargingListener;
 
     public BatteryCollector(Context context, SensorManagerCollector.ReadingListener listener) {
@@ -44,6 +45,10 @@ public class BatteryCollector implements SensorCollector {
     public boolean isCharging() {
         Boolean current = lastCharging;
         return current != null && current;
+    }
+
+    public int getLastLevel() {
+        return lastLevel;
     }
 
     @Override
@@ -129,6 +134,8 @@ public class BatteryCollector implements SensorCollector {
         int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
         if (level < 0 || scale <= 0) return;
         lastEmitMs = now;
+        int pct = Math.round((level * 100.0f) / scale);
+        lastLevel = pct;
         SensorReading r = new SensorReading();
         r.sensor = "battery";
         r.ts = now;
@@ -136,7 +143,7 @@ public class BatteryCollector implements SensorCollector {
         r.source = getSourceName();
         r.quality = "ok";
         r.accuracy = "high";
-        r.valueNum = (level * 100.0) / scale;
+        r.valueNum = (double) pct;
         if (listener != null) listener.onReading(r);
     }
 }

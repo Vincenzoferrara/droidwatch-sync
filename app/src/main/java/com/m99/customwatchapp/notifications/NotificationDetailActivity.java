@@ -11,12 +11,14 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 
 import com.m99.customwatchapp.R;
+import com.m99.customwatchapp.sync.WatchForegroundService;
 
 /** Scrollable detail view for a notification (opened only when user taps notification). */
 public class NotificationDetailActivity extends AppCompatActivity {
     public static final String EXTRA_TITLE = "title";
     public static final String EXTRA_BODY = "body";
     public static final String EXTRA_APP = "app";
+    public static final String EXTRA_GB_ID = "gb_notification_id";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -34,6 +36,13 @@ public class NotificationDetailActivity extends AppCompatActivity {
         String app = getIntent().getStringExtra(EXTRA_APP);
         String title = getIntent().getStringExtra(EXTRA_TITLE);
         String body = getIntent().getStringExtra(EXTRA_BODY);
+        int gbId = getIntent().getIntExtra(EXTRA_GB_ID, -1);
+
+        // Real user action: opened notification detail on watch -> report OPEN to GB (Bangle protocol).
+        if (gbId >= 0 && savedInstanceState == null) {
+            WatchForegroundService svc = WatchForegroundService.getInstance();
+            if (svc != null) svc.sendBangleNotifyOpen(gbId);
+        }
 
         TextView appView = new TextView(this);
         appView.setTextSize(12);

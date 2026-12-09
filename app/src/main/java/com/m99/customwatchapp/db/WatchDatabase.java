@@ -11,8 +11,8 @@ import androidx.room.migration.Migration;
 import androidx.sqlite.db.SupportSQLiteDatabase;
 
 @Database(
-        entities = {SampleEntity.class, OutboxEntity.class, DeviceStateEntity.class, ActivitySessionEntity.class, AlarmEntity.class, ReminderEntity.class, CalendarEventEntity.class},
-        version = 5,
+        entities = {SampleEntity.class, OutboxEntity.class, DeviceStateEntity.class, ActivitySessionEntity.class, AlarmEntity.class, ReminderEntity.class, CalendarEventEntity.class, LoyaltyCardEntity.class},
+        version = 7,
         exportSchema = false
 )
 public abstract class WatchDatabase extends RoomDatabase {
@@ -122,6 +122,39 @@ public abstract class WatchDatabase extends RoomDatabase {
         }
     };
 
+    /**
+     * Schema 5 -> 6: stores Clock provider alarm id for provider-API sync mode.
+     */
+    public static final Migration MIGRATION_5_6 = new Migration(5, 6) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            addColumnIfMissing(db, "alarms", "clockProviderId", "INTEGER");
+        }
+    };
+
+    /**
+     * Schema 6 -> 7: adds loyalty cards synced from Gadgetbridge (Catima / FossWallet).
+     */
+    public static final Migration MIGRATION_6_7 = new Migration(6, 7) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS `loyalty_cards` ("
+                    + "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "
+                    + "`cardId` TEXT, "
+                    + "`name` TEXT, "
+                    + "`value` TEXT, "
+                    + "`type` TEXT, "
+                    + "`expiration` INTEGER, "
+                    + "`color` INTEGER, "
+                    + "`balance` TEXT, "
+                    + "`note` TEXT, "
+                    + "`rawJson` TEXT, "
+                    + "`updatedTs` INTEGER NOT NULL)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_loyalty_cards_cardId` ON `loyalty_cards` (`cardId`)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_loyalty_cards_name` ON `loyalty_cards` (`name`)");
+        }
+    };
+
     private static void addColumnIfMissing(SupportSQLiteDatabase db, String table, String column, String type) {
         if (!hasColumn(db, table, column)) {
             db.execSQL("ALTER TABLE `" + table + "` ADD COLUMN `" + column + "` " + type);
@@ -149,7 +182,7 @@ public abstract class WatchDatabase extends RoomDatabase {
                                     context.getApplicationContext(),
                                     WatchDatabase.class,
                                     "gadgetbridge_watch.db")
-                            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                             .build();
                 }
             }

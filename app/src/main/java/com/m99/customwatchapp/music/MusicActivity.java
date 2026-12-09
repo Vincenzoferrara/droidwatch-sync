@@ -5,6 +5,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -27,9 +28,12 @@ public class MusicActivity extends AppCompatActivity {
     private TextView artistView;
     private TextView albumView;
     private TextView stateView;
-    private TextView volumeView;
     private TextView metaView;
     private TextView statusView;
+
+    // Debounce UI media-key handling to avoid duplicate dispatches on some watch ROMs.
+    private volatile long lastUiMediaKeyMs = 0L;
+    private volatile String lastUiMediaKeyCmd = null;
 
     private final Runnable refreshRunnable = new Runnable() {
         @Override public void run() {
@@ -80,9 +84,6 @@ public class MusicActivity extends AppCompatActivity {
         stateView = normal("State: --", 13);
         stateView.setGravity(Gravity.CENTER_HORIZONTAL);
         infoCard.addView(stateView);
-        volumeView = normal("Volume: --", 13);
-        volumeView.setGravity(Gravity.CENTER_HORIZONTAL);
-        infoCard.addView(volumeView);
         metaView = normal("", 11);
         metaView.setGravity(Gravity.CENTER_HORIZONTAL);
         infoCard.addView(metaView);
@@ -140,6 +141,42 @@ public class MusicActivity extends AppCompatActivity {
         statusView.setText(ok ? "Sent: " + action : "Failed to send: " + action);
     }
 
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+            if (event.getRepeatCount() > 0) return true; // ignore long-press repeats
+            String cmd = mapMediaKey(event.getKeyCode());
+            if (cmd != null) {
+                // Debounce UI key path too (some ROMs emit rapid duplicates).
+                long now = System.currentTimeMillis();
+                if (now - lastUiMediaKeyMs < 350 && cmd.equals(lastUiMediaKeyCmd)) return true;
+                lastUiMediaKeyMs = now;
+                lastUiMediaKeyCmd = cmd;
+                sendCmd(cmd);
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    private String mapMediaKey(int keyCode) {
+        switch (keyCode) {
+            // Treat play/pause-like hardware keys as toggle to avoid inverted behavior on M99 ROMs.
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_HEADSETHOOK:
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_STOP:
+                return "playpause";
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+                return "next";
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                return "previous";
+            default:
+                return null;
+        }
+    }
+
     private void render() {
         WatchForegroundService svc = WatchForegroundService.getInstance();
         if (svc == null) {
@@ -172,7 +209,6 @@ public class MusicActivity extends AppCompatActivity {
         }
 
         stateView.setText("State: " + formatState(state));
-        volumeView.setText("Volume: " + formatVolume(info, state));
         metaView.setText(buildMeta(info, state));
     }
 
@@ -181,7 +217,6 @@ public class MusicActivity extends AppCompatActivity {
         artistView.setText("--");
         albumView.setText("--");
         stateView.setText("State: --");
-        volumeView.setText("Volume: --");
         metaView.setText("");
     }
 
@@ -200,47 +235,32 @@ public class MusicActivity extends AppCompatActivity {
 
     private String formatState(JSONObject state) {
         if (state == null || state.length() == 0) return "--";
-        // GB custom APK sends numeric state; also tolerate string state.
+        // GB may send string ("play"/"pause"/"stop") or numeric state.
         Object raw = state.opt("state");
         if (raw == null) {
             raw = state.opt("playback_state");
         }
         if (raw == null) return "--";
+        // Handle numeric (or numeric-string) values first.
+        Integer n = null;
         if (raw instanceof Number) {
-            int s = ((Number) raw).intValue();
-            switch (s) {
-                case 0: return "Unknown";
-                case 1: return "Playing";
-                case 2: return "Paused";
-                case 3: return "Stopped";
-                default: return "State " + s;
+            n = ((Number) raw).intValue();
+        } else {
+            String s0 = String.valueOf(raw).trim();
+            if (!s0.isEmpty() && !"null".equalsIgnoreCase(s0)) {
+                try { n = Integer.parseInt(s0); } catch (Exception ignored) {}
             }
         }
-        String s = String.valueOf(raw).trim();
+        if (n != null) {
+            if (n == 1) return "Play";
+            if (n == 2) return "Pausa";
+            return "--"; // 0/3(stop)/unknown -> nessuna traccia
+        }
+        String s = String.valueOf(raw).trim().toLowerCase(java.util.Locale.US);
         if (s.isEmpty() || "null".equalsIgnoreCase(s)) return "--";
-        return s;
-    }
-
-    private String formatVolume(JSONObject info, JSONObject state) {
-        String v = extractVolume(state);
-        if (v == null) v = extractVolume(info);
-        return v != null ? v : "--";
-    }
-
-    private String extractVolume(JSONObject obj) {
-        if (obj == null) return null;
-        String[] keys = new String[]{"volume", "volume_level", "volumeLevel", "vol"};
-        for (String k : keys) {
-            if (obj.has(k) && !obj.isNull(k)) {
-                Object raw = obj.opt(k);
-                if (raw instanceof Number) {
-                    return String.valueOf(((Number) raw).intValue());
-                }
-                String s = String.valueOf(raw).trim();
-                if (!s.isEmpty() && !"null".equalsIgnoreCase(s)) return s;
-            }
-        }
-        return null;
+        if (s.equals("play") || s.equals("playing") || s.equals("true")) return "Play";
+        if (s.equals("pause") || s.equals("paused") || s.equals("false")) return "Pausa";
+        return "--"; // stop/unknown/altro -> nessuna traccia
     }
 
     private String buildMeta(JSONObject info, JSONObject state) {

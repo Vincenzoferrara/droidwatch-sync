@@ -8,6 +8,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Typeface;
 import android.os.Build;
 import android.util.Base64;
 import android.util.Log;
@@ -72,6 +76,7 @@ public class NotificationHelper {
             detailIntent.putExtra(NotificationDetailActivity.EXTRA_TITLE, displayTitle);
             detailIntent.putExtra(NotificationDetailActivity.EXTRA_BODY, displayBody);
             detailIntent.putExtra(NotificationDetailActivity.EXTRA_APP, appName);
+            detailIntent.putExtra(NotificationDetailActivity.EXTRA_GB_ID, id);
             detailIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             PendingIntent pi = PendingIntent.getActivity(context, id, detailIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0));
@@ -95,16 +100,20 @@ public class NotificationHelper {
                     .setDeleteIntent(deletePi)
                     .setStyle(new NotificationCompat.BigTextStyle().bigText(displayBody).setBigContentTitle(displayTitle));
 
-            // App icon (WhatsApp/etc.) as notification small icon.
+            // Prefer real source app icon when provided; fallback to generic icon (not our app branding as source).
             if (appIcon != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 b.setSmallIcon(androidx.core.graphics.drawable.IconCompat.createWithBitmap(appIcon));
             } else {
                 b.setSmallIcon(R.drawable.ic_notif);
             }
-            // Compact notification like WhatsApp: app icon small (left), sender/profile photo large (right).
-            // Do not use BigPictureStyle here: attachments would render as a huge image.
-            if (picture != null) {
-                b.setLargeIcon(picture);
+
+            // Large icon: prefer real picture/avatar, then source app icon from payload, then generated source badge.
+            Bitmap sourceIcon = picture != null ? picture : (appIcon != null ? appIcon : buildSourceBadge(appName));
+            if (sourceIcon != null) {
+                b.setLargeIcon(sourceIcon);
+            }
+            if (appName != null && !appName.isEmpty()) {
+                b.setSubText(appName);
             }
 
             Notification n = b.build();
@@ -129,5 +138,43 @@ public class NotificationHelper {
             Log.w(TAG, "decodeBase64Bitmap failed: " + e.getMessage());
             return null;
         }
+    }
+
+    /** Fallback source icon so we don't show the watch app logo for phone notifications. */
+    private static Bitmap buildSourceBadge(String appName) {
+        try {
+            String label = (appName == null ? "" : appName.trim());
+            String letter = label.isEmpty() ? "?" : label.substring(0, 1).toUpperCase();
+            int size = 96;
+            Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(bmp);
+            Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+            bg.setColor(colorForName(label));
+            c.drawCircle(size / 2f, size / 2f, size / 2f, bg);
+            Paint fg = new Paint(Paint.ANTI_ALIAS_FLAG);
+            fg.setColor(Color.WHITE);
+            fg.setTextSize(44f);
+            fg.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+            fg.setTextAlign(Paint.Align.CENTER);
+            Paint.FontMetrics fm = fg.getFontMetrics();
+            float y = (size / 2f) - ((fm.ascent + fm.descent) / 2f);
+            c.drawText(letter, size / 2f, y, fg);
+            return bmp;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static int colorForName(String name) {
+        String n = name == null ? "" : name.toLowerCase();
+        if (n.contains("whatsapp")) return Color.parseColor("#25D366");
+        if (n.contains("telegram")) return Color.parseColor("#2AABEE");
+        if (n.contains("gmail") || n.contains("mail")) return Color.parseColor("#D93025");
+        if (n.contains("sms") || n.contains("messag")) return Color.parseColor("#1A73E8");
+        if (n.contains("phone") || n.contains("call")) return Color.parseColor("#34A853");
+        if (n.contains("calendar")) return Color.parseColor("#4285F4");
+        int hash = n.hashCode();
+        int[] palette = {0xFF546E7A, 0xFF6D4C41, 0xFF00897B, 0xFF5E35B1, 0xFF039BE5, 0xFF43A047, 0xFFFB8C00};
+        return palette[Math.abs(hash % palette.length)];
     }
 }

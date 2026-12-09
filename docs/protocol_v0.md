@@ -1,4 +1,6 @@
-# Gadgetbridge Watch Protocol v0 (draft)
+# Gadgetbridge Watch Protocol v0 (draft, legacy/historical)
+
+> **Deprecated in this project:** the watch app now uses **Bangle.js BLE protocol only**. The custom JSON envelope fallback was removed from runtime code. This document is kept as historical reference.
 
 **Status**: draft for initial implementation  
 **Transport**: Bluetooth LE GATT  

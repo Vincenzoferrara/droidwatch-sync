@@ -45,6 +45,11 @@
             android:label="Alarms" />
 
         <activity
+            android:name=".alarms.AlarmClockChooserActivity"
+            android:exported="false"
+            android:label="Clock app" />
+
+        <activity
             android:name=".alarms.AlarmEditActivity"
             android:exported="false"
             android:label="Edit alarm" />
@@ -116,6 +121,16 @@
             android:exported="false"
             android:label="Calendar" />
 
+        <activity
+            android:name=".loyaltycards.LoyaltyCardsActivity"
+            android:exported="false"
+            android:label="Loyalty cards" />
+
+        <activity
+            android:name=".notifications.CannedMessagesActivity"
+            android:exported="false"
+            android:label="Canned messages" />
+
         <receiver
             android:name=".notifications.NotificationDismissReceiver"
             android:enabled="true"
@@ -131,6 +146,15 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="com.m99.customwatchapp.action.TIMER_FINISHED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".sync.MediaButtonReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter android:priority="1000">
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </receiver>
 

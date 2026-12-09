@@ -26,6 +26,9 @@ public class AlarmEntity {
      */
     public Integer gbPosition;
 
+    /** Clock ContentProvider alarm id when using Clock provider API mode. */
+    public Long clockProviderId;
+
     public boolean isRepeating() {
         return daysMask != 0;
     }

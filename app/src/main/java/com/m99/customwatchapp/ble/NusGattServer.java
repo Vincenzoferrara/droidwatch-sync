@@ -17,6 +17,7 @@ import android.content.Context;
 import android.os.ParcelUuid;
 import android.util.Log;
 
+import com.m99.customwatchapp.banglejs.BangleJsCompat;
 import com.m99.customwatchapp.protocol.Envelope;
 import com.m99.customwatchapp.protocol.ProtocolCodec;
 import com.m99.customwatchapp.protocol.ProtocolHandler;
@@ -27,11 +28,11 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
- * BLE NUS GATT peripheral stub.
+ * BLE NUS GATT peripheral.
  * - Advertises NUS service
  * - RX characteristic: write/write-no-response from phone
  * - TX characteristic: notify to phone
- * - Reassembles incoming JSON lines and forwards to ProtocolHandler
+ * - Reassembles incoming lines and forwards to Bangle.js compat handler and/or legacy ProtocolHandler
  */
 public class NusGattServer implements ProtocolHandler.Sender {
     private static final String TAG = "GBW/NUS";
@@ -44,6 +45,8 @@ public class NusGattServer implements ProtocolHandler.Sender {
     public interface Listener {
         void onLog(String message);
         void onLineReceived(String line);
+        default void onDeviceConnected(String address) {}
+        default void onDeviceDisconnected(String address) {}
     }
 
     private final Context context;
@@ -60,6 +63,7 @@ public class NusGattServer implements ProtocolHandler.Sender {
     private int mtu = 23;
 
     private ProtocolHandler protocolHandler;
+    private BangleJsCompat bangleJsCompat;
 
     public NusGattServer(Context context, Listener listener) {
         this.context = context.getApplicationContext();
@@ -68,6 +72,10 @@ public class NusGattServer implements ProtocolHandler.Sender {
 
     public void setProtocolHandler(ProtocolHandler protocolHandler) {
         this.protocolHandler = protocolHandler;
+    }
+
+    public void setBangleJsCompat(BangleJsCompat bangleJsCompat) {
+        this.bangleJsCompat = bangleJsCompat;
     }
 
     public boolean start() {
@@ -142,18 +150,34 @@ public class NusGattServer implements ProtocolHandler.Sender {
         }
     }
 
-    public void sendRaw(String data) {
+    public synchronized boolean sendRaw(String data) {
+        if (data == null || data.isEmpty()) return false;
+        if (gattServer == null || connectedDevice == null || txCharacteristic == null) {
+            log("TX drop (not ready): connected=" + (connectedDevice != null)
+                    + " notifying=" + notifyingEnabled
+                    + " gatt=" + (gattServer != null)
+                    + " txChar=" + (txCharacteristic != null)
+                    + " len=" + data.length());
+            return false;
+        }
+        if (!notifyingEnabled) {
+            // Some GB sessions don't re-enable CCCD but RX still works; try notify anyway.
+            log("TX notify fallback (CCCD not enabled) len=" + data.length());
+        }
         byte[] bytes = data.getBytes(StandardCharsets.UTF_8);
         int chunkSize = Math.max(20, mtu - 3);
         for (int offset = 0; offset < bytes.length; offset += chunkSize) {
             int end = Math.min(bytes.length, offset + chunkSize);
             outQueue.add(Arrays.copyOfRange(bytes, offset, end));
         }
-        flushOutQueue();
+        return flushOutQueue();
     }
 
-    private void flushOutQueue() {
-        if (gattServer == null || connectedDevice == null || txCharacteristic == null || !notifyingEnabled) return;
+    private synchronized boolean flushOutQueue() {
+        if (gattServer == null || connectedDevice == null || txCharacteristic == null) {
+            return false;
+        }
+        boolean allOk = true;
         try {
             byte[] chunk;
             while ((chunk = outQueue.poll()) != null) {
@@ -161,14 +185,18 @@ public class NusGattServer implements ProtocolHandler.Sender {
                 boolean ok = gattServer.notifyCharacteristicChanged(connectedDevice, txCharacteristic, false);
                 if (!ok) {
                     log("notifyCharacteristicChanged failed");
+                    allOk = false;
                     break;
                 }
             }
         } catch (SecurityException se) {
             log("notify missing permission: " + se.getMessage());
+            allOk = false;
         } catch (Exception e) {
             Log.e(TAG, "flushOutQueue failed", e);
+            allOk = false;
         }
+        return allOk;
     }
 
     private void startAdvertising() {
@@ -225,14 +253,18 @@ public class NusGattServer implements ProtocolHandler.Sender {
         public void onConnectionStateChange(BluetoothDevice device, int status, int newState) {
             if (newState == BluetoothGatt.STATE_CONNECTED) {
                 connectedDevice = device;
-                log("Device connected: " + safeAddr(device));
+                String addr = safeAddr(device);
+                log("Device connected: " + addr);
+                if (listener != null) listener.onDeviceConnected(addr);
             } else if (newState == BluetoothGatt.STATE_DISCONNECTED) {
-                log("Device disconnected: " + safeAddr(device));
+                String addr = safeAddr(device);
+                log("Device disconnected: " + addr);
                 if (connectedDevice != null && device != null && connectedDevice.getAddress().equals(device.getAddress())) {
                     connectedDevice = null;
                     notifyingEnabled = false;
                     outQueue.clear();
                 }
+                if (listener != null) listener.onDeviceDisconnected(addr);
                 try { startAdvertising(); } catch (Exception ignored) {}
             }
         }
@@ -241,6 +273,18 @@ public class NusGattServer implements ProtocolHandler.Sender {
         public void onMtuChanged(BluetoothDevice device, int mtu) {
             NusGattServer.this.mtu = mtu;
             log("MTU=" + mtu);
+        }
+
+        @Override
+        public void onDescriptorReadRequest(BluetoothDevice device, int requestId, int offset, BluetoothGattDescriptor descriptor) {
+            try {
+                if (UUID_CCCD.equals(descriptor.getUuid()) && gattServer != null) {
+                    byte[] v = notifyingEnabled ? BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE : BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE;
+                    gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, v);
+                    return;
+                }
+                if (gattServer != null) gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null);
+            } catch (Exception ignored) {}
         }
 
         @Override
@@ -286,22 +330,40 @@ public class NusGattServer implements ProtocolHandler.Sender {
                 String line = rxBuffer.substring(0, nl).trim();
                 rxBuffer.delete(0, nl + 1);
                 if (line.isEmpty()) continue;
-                log("RX " + line);
-                if (listener != null) listener.onLineReceived(line);
-                if (protocolHandler != null) protocolHandler.handleLine(line);
+                dispatchLine(line);
             }
             // Fallback: if buffer looks like complete JSON object and no newline protocol, try parse.
             String buffered = rxBuffer.toString().trim();
-            if (buffered.startsWith("{") && buffered.endsWith("}")) {
-                try {
-                    ProtocolCodec.decode(buffered); // validate
-                    rxBuffer.setLength(0);
-                    log("RX " + buffered);
-                    if (listener != null) listener.onLineReceived(buffered);
-                    if (protocolHandler != null) protocolHandler.handleLine(buffered);
-                } catch (Exception ignored) { /* incomplete */ }
+            if (!buffered.isEmpty()) {
+                if (buffered.startsWith("{") && buffered.endsWith("}")) {
+                    try {
+                        ProtocolCodec.decode(buffered); // validate envelope
+                        rxBuffer.setLength(0);
+                        dispatchLine(buffered);
+                        return;
+                    } catch (Exception ignored) { /* maybe bangle json or incomplete */ }
+                }
+                // Bangle commands may arrive as complete GB(...) without newline
+                if (BangleJsCompat.looksLikeBangleLine(buffered)) {
+                    // Heuristic: GB(...) is complete when parentheses are balanced or it ends with ')'
+                    if (buffered.endsWith(")") || buffered.endsWith(");") || buffered.endsWith("}")) {
+                        rxBuffer.setLength(0);
+                        dispatchLine(buffered);
+                    }
+                }
             }
         }
+    }
+
+    private void dispatchLine(String line) {
+        log("RX " + line);
+        if (listener != null) listener.onLineReceived(line);
+        // Bangle.js-only RX: route to Bangle compat handler.
+        if (bangleJsCompat != null) {
+            bangleJsCompat.handleLine(line);
+            return;
+        }
+        log("No Bangle handler configured; dropping RX line");
     }
 
     private String safeAddr(BluetoothDevice device) {

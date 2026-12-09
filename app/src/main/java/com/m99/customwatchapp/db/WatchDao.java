@@ -36,6 +36,14 @@ public interface WatchDao {
     @Query("SELECT * FROM samples WHERE id > :sinceId AND sensor IN (:sensors) ORDER BY id ASC LIMIT :limit")
     List<SampleEntity> getSamplesSinceForSensors(long sinceId, List<String> sensors, int limit);
 
+    /** Activity history export (actfetch): rows in a timestamp window, oldest first. */
+    @Query("SELECT * FROM samples WHERE sensor IN (:sensors) AND ts >= :fromTs AND ts <= :toTs ORDER BY ts ASC, id ASC LIMIT :limit")
+    List<SampleEntity> getSamplesInRangeForSensors(long fromTs, long toTs, List<String> sensors, int limit);
+
+    /** Baseline for step deltas when an actfetch window starts mid-day. */
+    @Query("SELECT * FROM samples WHERE sensor = :sensor AND ts < :beforeTs ORDER BY ts DESC, id DESC LIMIT 1")
+    SampleEntity getLatestSampleBefore(String sensor, long beforeTs);
+
     @Query("UPDATE samples SET synced = 1 WHERE id <= :ackedToId AND synced = 0")
     void markSamplesSynced(long ackedToId);
 
@@ -185,5 +193,32 @@ public interface WatchDao {
             }
         }
         insertCalendarEvent(event);
+    }
+
+    // --- Loyalty cards (synced from companion) ---
+
+    @Insert
+    long insertLoyaltyCard(LoyaltyCardEntity card);
+
+    @Query("SELECT * FROM loyalty_cards ORDER BY CASE WHEN name IS NULL THEN 1 ELSE 0 END, name COLLATE NOCASE ASC, id ASC")
+    List<LoyaltyCardEntity> getAllLoyaltyCards();
+
+    @Query("SELECT * FROM loyalty_cards WHERE id = :id LIMIT 1")
+    LoyaltyCardEntity getLoyaltyCardById(long id);
+
+    @Query("DELETE FROM loyalty_cards")
+    void deleteAllLoyaltyCards();
+
+    /**
+     * Gadgetbridge sends the full supported card set in one {@code {"t":"cards","d":[...]}}
+     * message, so a sync replaces local state rather than merging it.
+     */
+    @Transaction
+    default void replaceAllLoyaltyCards(List<LoyaltyCardEntity> cards) {
+        deleteAllLoyaltyCards();
+        if (cards == null) return;
+        for (LoyaltyCardEntity card : cards) {
+            if (card != null) insertLoyaltyCard(card);
+        }
     }
 }

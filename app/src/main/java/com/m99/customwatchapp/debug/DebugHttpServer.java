@@ -20,6 +20,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import fi.iki.elonen.NanoHTTPD;
+import java.nio.charset.StandardCharsets;
+import java.io.ByteArrayInputStream;
 
 /**
  * Tiny debug HTTP server. Enable from UI; read from PC via:
@@ -59,7 +61,9 @@ public class DebugHttpServer extends NanoHTTPD {
             if ("/debug/steps_probe".equals(uri) || "/steps_probe".equals(uri)) return stepsProbe(params);
             if ("/debug/step_sources_probe".equals(uri) || "/step_sources_probe".equals(uri)) return stepSourcesProbe(params);
             if ("/extensions".equals(uri) || "/debug/extensions".equals(uri)) return extensions();
+            if ("/debug/actfetch_test".equals(uri)) return actFetchTest(params);
             if ("/debug/send_music_cmd".equals(uri)) return sendMusicCmd(params);
+            if ("/debug/media_button_test".equals(uri) || "/media_button_test".equals(uri)) return mediaButtonTest(params);
             if ("/debug/send_notification_dismiss".equals(uri)) return sendNotificationDismiss(params);
             return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain; charset=utf-8", "not found\n");
         } catch (Exception e) {
@@ -149,6 +153,9 @@ public class DebugHttpServer extends NanoHTTPD {
                 ext.put("alarm_sync_status", service.getLastAlarmSyncStatus() != null ? service.getLastAlarmSyncStatus() : JSONObject.NULL);
                 ext.put("reminder_sync", service.getLastReminderSyncPayload() != null ? service.getLastReminderSyncPayload() : JSONObject.NULL);
                 ext.put("calendar_sync", service.getLastCalendarSyncPayload() != null ? service.getLastCalendarSyncPayload() : JSONObject.NULL);
+                ext.put("canned_responses_sync", service.getLastCannedMessagesPayload() != null ? service.getLastCannedMessagesPayload() : new org.json.JSONArray());
+                ext.put("canned_responses_count", service.getLastCannedMessagesCount());
+                ext.put("canned_responses_last_ts", service.getLastCannedMessagesTs());
                 o.put("extensions", ext);
             } catch (Exception ignored) { }
         }
@@ -285,7 +292,38 @@ public class DebugHttpServer extends NanoHTTPD {
         o.put("alarm_sync_status", service.getLastAlarmSyncStatus() != null ? service.getLastAlarmSyncStatus() : JSONObject.NULL);
         o.put("reminder_sync", service.getLastReminderSyncPayload() != null ? service.getLastReminderSyncPayload() : JSONObject.NULL);
         o.put("calendar_sync", service.getLastCalendarSyncPayload() != null ? service.getLastCalendarSyncPayload() : JSONObject.NULL);
+        o.put("canned_responses_sync", service.getLastCannedMessagesPayload() != null ? service.getLastCannedMessagesPayload() : new org.json.JSONArray());
+        o.put("canned_responses_count", service.getLastCannedMessagesCount());
+        o.put("canned_responses_last_ts", service.getLastCannedMessagesTs());
         return json(o.toString(2) + "\n");
+    }
+
+    private Response mediaButtonTest(Map<String, String> params) throws Exception {
+        if (service == null) return text("service not running\n");
+        String action = params.get("action");
+        if (action == null || action.trim().isEmpty()) action = "playpause";
+        boolean ok = service.simulateMediaButtonAction(action.trim());
+        JSONObject o = new JSONObject();
+        o.put("ok", ok);
+        o.put("action", action.trim());
+        o.put("simulated", true);
+        return json(o.toString(2) + "\n");
+    }
+
+    private Response actFetchTest(Map<String, String> params) throws Exception {
+        if (service == null) return text("service not running\n");
+        long ts;
+        try { ts = Long.parseLong(params.get("ts")); }
+        catch (Exception ignored) { ts = 0L; }
+        JSONObject o = new JSONObject();
+        o.put("t", "actfetch");
+        o.put("ts", ts);
+        boolean ok = service.simulateBangleLine("GB(" + o.toString() + ")");
+        JSONObject r = new JSONObject();
+        r.put("ok", ok);
+        r.put("ts", ts);
+        r.put("note", "synthetic actfetch fed through Bangle handler");
+        return json(r.toString(2) + "\n");
     }
 
     private Response sendMusicCmd(Map<String, String> params) throws Exception {
@@ -322,10 +360,14 @@ public class DebugHttpServer extends NanoHTTPD {
     }
 
     private Response text(String body) {
-        return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", body == null ? "" : body);
+        String b = body == null ? "" : body;
+        byte[] bytes = b.getBytes(StandardCharsets.UTF_8);
+        return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", new ByteArrayInputStream(bytes), bytes.length);
     }
 
     private Response json(String body) {
-        return newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", body == null ? "{}" : body);
+        String b = body == null ? "{}" : body;
+        byte[] bytes = b.getBytes(StandardCharsets.UTF_8);
+        return newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", new ByteArrayInputStream(bytes), bytes.length);
     }
 }

@@ -2,16 +2,35 @@ plugins {
     id 'com.android.application'
 }
 
+def verFile = rootProject.file('version.properties')
+def verProps = new Properties()
+if (verFile.exists()) {
+    verFile.withInputStream { verProps.load(it) }
+}
+def verCode = (verProps['VERSION_CODE'] ?: '30').toString().toInteger()
+def verNameBase = (verProps['VERSION_NAME_BASE'] ?: '0.2.0-banglejs').toString()
+def isBuildTask = gradle.startParameter.taskNames.any { t ->
+    def tl = t.toLowerCase()
+    tl.contains('assemble') || tl.contains('bundle') || tl.contains('install') || tl.contains('build')
+}
+if (isBuildTask) {
+    verCode = verCode + 1
+    verProps['VERSION_CODE'] = verCode.toString()
+    verProps['VERSION_NAME_BASE'] = verNameBase
+    verFile.withOutputStream { verProps.store(it, null) }
+}
+def buildId = new Date().format("yyyyMMdd-HHmmss", TimeZone.getTimeZone("UTC"))
+
 android {
     namespace 'com.m99.customwatchapp'
     compileSdk 34
 
     defaultConfig {
-        applicationId "com.m99.customwatchapp"
+        applicationId "com.m99.banglejswatch"
         minSdk 27
         targetSdk 27
-        versionCode 28
-        versionName "0.1.27-proto"
+        versionCode verCode
+        versionName "${verNameBase}.${verCode}+${buildId}"
     }
 
     buildTypes {

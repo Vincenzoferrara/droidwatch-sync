@@ -1,72 +1,82 @@
-# Gadgetbridge Watch
+# Bangle.js Android Watch
 
-A companion Android watch app for **M99/H20** watches (Android 8.1, `minSdk 27 / targetSdk 27`, `compileSdk 34`). It is designed to **replace the native/vendor Bluetooth app** and expose watch data to [Gadgetbridge](https://gadgetbridge.org/) through a custom BLE protocol.
+A companion Android watch app for **M99/H20** watches (Android 8.1, `minSdk 27 / targetSdk 27`, `compileSdk 34`). It is designed to **replace the native/vendor Bluetooth app** and expose watch data to [Gadgetbridge](https://gadgetbridge.org/).
+
+This project is a **backup-safe fork** of the previous `gadgetbridge-watch` prototype, renamed and extended with a **Bangle.js-compatible BLE protocol layer** so Gadgetbridge's existing **Bangle.js** device support can be reused as much as possible.
+
+## Status
+
+- **Buildable debug APK** (Gradle).
+- **Bangle.js protocol over Nordic UART (NUS)** is the only BLE protocol path (custom JSON envelope fallback removed).
+- No fake BP/SpO2/steps values. No medical claims.
 
 ## What It Does
 
-- Reads local watch sensors in a **capability-based** way (no sensor is mandatory; only available sensors are reported).
-- Exposes sensor data to Gadgetbridge over a custom **BLE GATT (Nordic UART Service)** JSON v0 protocol.
-- Keeps a local Room database as the source of truth for day history and incremental sync with acknowledgments.
-- Renders phone notifications forwarded by Gadgetbridge on the watch (WhatsApp-style compact layout).
-- Provides a local debug HTTP endpoint for status/logs/capabilities/samples.
+- Runs as a BLE peripheral (Nordic UART Service) on the watch.
+- Accepts Gadgetbridge Bangle.js commands (`GB({...})` / JSON lines with `t`) and emits Bangle.js-style JSON lines.
+- Forwards phone notifications/music/call/weather/navigation/alarm/calendar data to local watch UI/handlers where supported.
+- Reads local watch sensors in a **capability-based** way (only available sensors are reported).
+- Keeps a local Room database as the source of truth for local sensor history/debug.
+- Exposes a local debug HTTP endpoint for status/logs/capabilities/samples.
 
-## Supported Devices
+## Bangle.js Protocol Compatibility (Gadgetbridge)
 
-- **M99 / H20** (Android 8.1 watch)
+Transport (same as Bangle.js / NUS):
 
-Other devices may work if they expose compatible Android sensors, but they are not officially supported yet. **Pull requests are welcome** for additional device support, sensor mappings, and protocol improvements.
+- Service: `6e400001-b5a3-f393-e0a9-e50e24dcca9e`
+- RX (phone -> watch writes): `6e400002-b5a3-f393-e0a9-e50e24dcca9e`
+- TX (watch -> phone notify): `6e400003-b5a3-f393-e0a9-e50e24dcca9e`
 
-## Sensors
+### Implemented / Mapped
 
-The app implements support for all sensors that are available/exposed by the device through Android or supported local collectors:
-
-| Sensor | Source | Notes |
+| Gadgetbridge -> Watch (Bangle.js) | Status | Mapping |
 |---|---|---|
-| Heart rate | `SensorManager` | Real-time, configurable interval |
-| Heart rate (HSystem type 5) | `hsystemassist_binder` (`getHsystemDataByType(5)`) | Read-only, additional source when available; separate from SensorManager `heart_rate`, no fake data |
-| Steps | `SensorManager` (`TYPE_STEP_COUNTER`) / `hsystemassist_binder` fallback | Daily normalized count; hsystemassist used when SensorManager step sensor unavailable |
-| Blood / Blood oxygen (HSystem type 6) | `hsystemassist_binder` / raw sysfs probe (toggle) | Read-only; unit/semantics unconfirmed. Optional vendor-trigger on interval (default ON) starts vendor BloodService and polls type 6/sysfs for cached result; no fake data |
-| Blood pressure | `persist.sys.bloodPressure.totaldata` (vendor cached) | Read-only cached vendor value (`sys/dia/pulse`). Optional vendor-trigger on interval (default ON) starts vendor BP service and waits/polls for cached result; no direct BP hardware sensor |
-| Battery | System | Periodic/local collector |
-| Activity | Derived (accelerometer heuristic) | `still/walking/running/unknown`, not medical-grade |
-| Sleep | Derived (accelerometer actigraphy heuristic) | `sleep/sleep_stage`, not medical-grade |
+| `GB({"t":"notify", ...})` | Implemented | Shows Android notification on watch (NotificationHelper) |
+| `GB({"t":"notify-", "id":...})` | Implemented | Cancels local notification by id |
+| `GB({"t":"musicinfo", ...})` | Implemented | Stores music info for MusicActivity |
+| `GB({"t":"musicstate", ...})` | Implemented | Stores music state for MusicActivity |
+| `GB({"t":"call", ...})` | Partial | Logs call state; incoming/start creates local notification (no full in-call UI) |
+| `GB({"t":"find", "n":bool})` | Implemented | Starts/stops FindDeviceActivity |
+| `GB({"t":"vibrate", "n":...})` | Implemented | Vibrates watch |
+| `GB({"t":"alarm", "d":[...]})` | Implemented (mapped) | Converts Bangle alarm format to local alarm sync (position/hour/minute/enabled/repetition) |
+| `GB({"t":"calendar", ...})` | Implemented (mapped) | Maps single event into local calendar sync storage |
+| `GB({"t":"calendar-", ...})` | Partial | Logged; full per-event delete not implemented |
+| `GB({"t":"weather", ...})` | Implemented (store) | Stores payload for WeatherActivity/debug (v1 fields usable; v2 stored raw) |
+| `setTime(...)` / `E.setTimeZone(...)` | Partial | Records time-sync status; app cannot set privileged system clock |
+| `GB({"t":"is_gps_active"})` | Implemented | Replies `{"t":"gps_power","status":false}` (no GPS provider exposed) |
+| `GB({"t":"gps", ...})` | Accepted (no-op) | Logged/ignored (no GPS consumer in this app) |
+| `GB({"t":"actfetch", ...})` | Partial | Replies `{"t":"actfetch","state":"end"}` (no Bangle-format history export yet) |
+| `GB({"t":"act", "hrm":..,"stp":..})` | Partial | Stores realtime config flags; realtime `act` samples emitted for HR/steps when available |
+| `GB({"t":"accelsender", ...})` | Not implemented | Logged only (no SleepAsAndroid accel streaming) |
+| `GB({"t":"http", ...})` | Not implemented | Logged only |
+| `GB({"t":"canned_responses_sync", ...})` | Partial | Count logged/stored-not-used |
+| `GB({"t":"cards", ...})` | Not implemented | Logged only |
+| `g.dump()` screenshot | Not implemented | Returns Bangle-style error message |
 
-> **Note:** SpO2, sleep, and steps are only reported when the hardware/ROM actually exposes them. Heuristic activity/sleep estimates are **not medical-grade**.
+### Watch -> Gadgetbridge (Bangle.js)
 
-## Gadgetbridge Integration
+| Watch -> Gadgetbridge | Status | Notes |
+|---|---|---|
+| `{"t":"ver", ...}` | Implemented | Sent on connect/refresh/hello |
+| `{"t":"status","bat":..,"chg":..}` | Implemented | Sent on connect and battery updates |
+| `{"t":"gps_power","status":false}` | Implemented | Honest GPS status |
+| `{"t":"act","hrm":..,"stp":..,"rt":1,...}` | Partial | Emitted when realtime enabled and local readings available |
+| `{"t":"music","n":"..."}` | Partial | Protocol support exists; UI button wiring may be limited |
+| `{"t":"call","n":"..."}` | Partial | Protocol support exists; UI wiring may be limited |
+| `{"t":"notify","n":"dismiss/open/mute","id":...}` | Partial | Protocol support exists; local dismiss path can be extended |
+| `{"t":"findPhone","n":...}` | Partial | Protocol support exists; no dedicated UI trigger yet |
+| `{"t":"http"/"intent"/"file"/"accel"/"weather"}` | Not implemented | Not emitted by this build |
 
-This app is intended to work with the **M99 Custom APK** Gadgetbridge device support (BLE NUS + JSON protocol v0). The phone-side support parses `hello`, `caps`, `sample`, `sample_batch`, `sync_*`, and forwards notifications to the watch.
+## Sensors (No Fake Data)
 
-- Protocol spec: [`docs/protocol_v0.md`](docs/protocol_v0.md)
-- Transport: BLE GATT Nordic UART Service (NUS)
-- Encoding: UTF-8 JSON, line-delimited envelopes (`v/type/msg_id/ts/src/payload`)
+The app only reports values from real local sources when available:
 
-## Project Structure
-
-```text
-app/src/main/java/com/m99/customwatchapp/
-  MainActivity.java
-  ble/                 # NUS GATT server, TX/RX, line reassembly
-  db/                  # Room entities/DAO/database (samples, outbox, state, activity sessions)
-  debug/               # In-memory log store and debug HTTP server
-  notifications/       # Notification rendering and detail view
-  protocol/            # Envelope, message types, codec, handler
-  sensors/             # Capability-based collectors and normalized readings
-  sync/                # Foreground service and sync manager
-docs/
-  protocol_v0.md
-  ...
-```
-
-## Build
-
-From the `gadgetbridge-watch/` workspace:
-
-```bash
-./gradlew :app:assembleDebug
-```
-
-Output APK: `app/build/outputs/apk/debug/app-debug.apk`
+- Heart rate (Android SensorManager / vendor sources where available)
+- Steps (SensorManager / hsystemassist fallback)
+- Battery
+- Activity (heuristic, not medical-grade)
+- Sleep (heuristic, not medical-grade)
+- Blood/SpO2/BP: only if a real source is available; no fake values
 
 ## Local Debug HTTP Server
 
@@ -79,24 +89,29 @@ When enabled from the app UI, the watch exposes:
 - `/clear`
 - `/sensors`
 
+## Build
+
+From this folder:
+
+```bash
+./gradlew :app:assembleDebug
+```
+
+Output APK:
+
+- `app/build/outputs/apk/debug/app-debug.apk`
+
+## Project Notes
+
+- Based on the previous `gadgetbridge-watch` backup project.
+- Package/namespace kept as `com.m99.customwatchapp` for build stability; app label/project renamed to Bangle.js Android Watch.
+- This is an Android watch app acting as a Bangle.js-compatible peripheral, not a real Espruino/Bangle firmware.
+
 ## Limitations / TODO
 
-- Robust MTU chunking and complete `chunk` protocol support.
-- Better permission/runtime handling for future Android target changes.
-- More vendor-specific sensor collectors for H20/M99 where Android SensorManager does not expose data.
-- Stronger realtime queue/retry/backpressure behavior.
-- Pairing/bonding/privacy hardening and local debug export.
-- Device validation on real hardware for every sensor path.
-
-## Contributing
-
-PRs are welcome. Especially useful contributions:
-
-- Support for additional watch models/devices
-- Sensor mappings for vendor HALs / proprietary sensor sources
-- Protocol improvements and Gadgetbridge interoperability fixes
-- Battery, stability, and sync reliability improvements
-
-## License
-
-See the repository license file if present; otherwise, license terms will be clarified by the repository owner.
+- Full Bangle.js app-loader compatibility (Espruino JS runtime) is **not** implemented.
+- Bangle message history/activity track export is not implemented in Bangle format.
+- Weather v2 binary decode/display is not fully implemented.
+- Calendar delete/reminder/calendar rich parity can be improved.
+- More robust bidirectional command UI wiring (music/call/find phone) can be added.
+- Validate end-to-end against Gadgetbridge Bangle.js device on real hardware.
