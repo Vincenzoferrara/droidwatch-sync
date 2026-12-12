@@ -27,6 +27,7 @@ import android.provider.AlarmClock;
 import com.m99.customwatchapp.db.SampleEntity;
 import com.m99.customwatchapp.debug.LogStore;
 import com.m99.customwatchapp.loyaltycards.LoyaltyCardsActivity;
+import com.m99.customwatchapp.contacts.ContactsActivity;
 import com.m99.customwatchapp.music.MusicActivity;
 import com.m99.customwatchapp.sync.WatchForegroundService;
 import com.m99.customwatchapp.weather.WeatherActivity;
@@ -51,16 +52,21 @@ public class MainActivity extends AppCompatActivity {
     private TextView stepsValueView;
     private TextView stepsMetaView;
     private TextView stepsLastView;
-    private TextView bloodValueView;
-    private TextView bloodMetaView;
-    private TextView bloodLastView;
+    private TextView spo2ValueView;
+    private TextView spo2LastView;
+    private TextView bpValueView;
+    private TextView bpLastView;
     private TextView hsHrValueView;
     private TextView hsHrLastView;
     private TextView hrIntervalView;
     private TextView capsView;
     private TextView logView;
     private Button httpToggleBtn;
-    private Button bloodSourceBtn;
+    private LinearLayout homeContainer;
+    private LinearLayout logsContainer;
+    private Button tabHomeBtn;
+    private Button tabLogsBtn;
+
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService dbExec = Executors.newSingleThreadExecutor();
@@ -68,8 +74,10 @@ public class MainActivity extends AppCompatActivity {
     private volatile String latestHrMeta = "no data";
     private volatile String latestStepsText = "--";
     private volatile String latestStepsMeta = "no data";
-    private volatile String latestBloodText = "--";
-    private volatile String latestBloodMeta = "no data";
+    private volatile String latestSpo2Text = "--";
+    private volatile String latestSpo2Meta = "no data";
+    private volatile String latestBpText = "--";
+    private volatile String latestBpMeta = "no data";
     private volatile String latestHsHrText = "--";
     private volatile String latestHsHrMeta = "no data";
     private volatile String capsText = "-";
@@ -134,32 +142,45 @@ public class MainActivity extends AppCompatActivity {
     @Override protected void onDestroy() { super.onDestroy(); dbExec.shutdownNow(); }
 
     private ScrollView buildUi() {
-        int pad = dp(14);
-        int padBottom = dp(24);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(pad, pad, pad, padBottom);
-        root.setBackgroundColor(ContextCompat.getColor(this, R.color.gbw_background));
+        LinearLayout root = com.m99.customwatchapp.ui.WatchUi.root(this);
 
-        // --- Top buttons ---
-        TextView title = boldText("Gadgetbridge Watch", 18);
+        // --- Status / header ---
+        TextView title = com.m99.customwatchapp.ui.WatchUi.title(this, "Gadgetbridge Watch");
+        title.setTextColor(com.m99.customwatchapp.ui.WatchUi.color(this, R.color.gbw_text_primary));
         root.addView(title);
-        statusView = normalText("Starting...", 13);
+        statusView = com.m99.customwatchapp.ui.WatchUi.body(this, "Starting...", 13);
+        statusView.setPadding(0, dp(4), 0, 0);
         root.addView(statusView);
-        root.addView(space(dp(8)));
 
-        LinearLayout btnRow = new LinearLayout(this);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        httpToggleBtn = new Button(this);
-        httpToggleBtn.setTextSize(12);
-        httpToggleBtn.setOnClickListener(v -> toggleHttpServer());
-        Button clockBtn = new Button(this);
-        clockBtn.setTextSize(12);
-        clockBtn.setText("Alarm sync");
-        clockBtn.setOnClickListener(v -> startActivity(new Intent(MainActivity.this, com.m99.customwatchapp.alarms.AlarmClockChooserActivity.class)));
-        Button refreshBtn = new Button(this);
-        refreshBtn.setTextSize(12);
-        refreshBtn.setText("Refresh");
+        // --- Tabs ---
+        LinearLayout tabRow = new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        tabRow.setPadding(0, dp(10), 0, dp(6));
+        tabHomeBtn = com.m99.customwatchapp.ui.WatchUi.primaryButton(this, "Home");
+        tabHomeBtn.setTextSize(14);
+        tabHomeBtn.setOnClickListener(v -> showTab(false));
+        tabLogsBtn = com.m99.customwatchapp.ui.WatchUi.secondaryButton(this, "Log");
+        tabLogsBtn.setTextSize(14);
+        tabLogsBtn.setOnClickListener(v -> showTab(true));
+        LinearLayout.LayoutParams tLp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        tLp1.setMarginEnd(dp(8));
+        tabRow.addView(tabHomeBtn, tLp1);
+        tabRow.addView(tabLogsBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(tabRow);
+
+        homeContainer = new LinearLayout(this);
+        homeContainer.setOrientation(LinearLayout.VERTICAL);
+        logsContainer = new LinearLayout(this);
+        logsContainer.setOrientation(LinearLayout.VERTICAL);
+        root.addView(homeContainer);
+        root.addView(logsContainer);
+
+        // --- Home tab ---
+        LinearLayout homeTop = new LinearLayout(this);
+        homeTop.setOrientation(LinearLayout.HORIZONTAL);
+        homeTop.setPadding(0, dp(4), 0, 0);
+        Button refreshBtn = com.m99.customwatchapp.ui.WatchUi.secondaryButton(this, "Refresh");
+        refreshBtn.setTextSize(14);
         refreshBtn.setOnClickListener(v -> {
             Intent refreshIntent = new Intent(MainActivity.this, WatchForegroundService.class);
             refreshIntent.setAction(WatchForegroundService.ACTION_REFRESH);
@@ -175,106 +196,68 @@ public class MainActivity extends AppCompatActivity {
             }
             refreshAsync();
         });
-        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        bp.setMarginEnd(dp(4));
-        btnRow.addView(httpToggleBtn, bp);
-        LinearLayout.LayoutParams bp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        btnRow.addView(refreshBtn, bp2);
-        LinearLayout.LayoutParams bp3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        btnRow.addView(clockBtn, bp3);
-        root.addView(btnRow);
+        homeTop.addView(refreshBtn, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        homeContainer.addView(homeTop);
 
-        root.addView(sectionTitle("Live metrics (compare with GB)"));
-        LinearLayout metrics = card();
-        hrMetaView = normalText("Heart rate (HR)", 12);
-        hrMetaView.setGravity(Gravity.CENTER_HORIZONTAL);
-        hrValueView = boldText("--", 30);
-        hrValueView.setGravity(Gravity.CENTER_HORIZONTAL);
-        hrLastView = normalText("no data", 11);
-        hrLastView.setGravity(Gravity.CENTER_HORIZONTAL);
-        TextView hsHrMetaView = normalText("HR (HSystem type 5)", 12);
-        hsHrMetaView.setGravity(Gravity.CENTER_HORIZONTAL);
-        hsHrValueView = boldText("--", 24);
-        hsHrValueView.setGravity(Gravity.CENTER_HORIZONTAL);
-        TextView hsHrUnitView = hrMetaView2("bpm (hsystemassist_binder, read-only)");
-        hsHrLastView = normalText("no data", 11);
-        hsHrLastView.setGravity(Gravity.CENTER_HORIZONTAL);
-        stepsMetaView = normalText("Steps", 12);
-        stepsMetaView.setGravity(Gravity.CENTER_HORIZONTAL);
-        stepsValueView = boldText("--", 30);
-        stepsValueView.setGravity(Gravity.CENTER_HORIZONTAL);
-        stepsLastView = normalText("no data", 11);
-        stepsLastView.setGravity(Gravity.CENTER_HORIZONTAL);
-        bloodMetaView = normalText("Blood (hsystem type 6)", 12);
-        bloodMetaView.setGravity(Gravity.CENTER_HORIZONTAL);
-        bloodValueView = boldText("--", 30);
-        bloodValueView.setGravity(Gravity.CENTER_HORIZONTAL);
-        bloodLastView = normalText("no data", 11);
-        bloodLastView.setGravity(Gravity.CENTER_HORIZONTAL);
-        metrics.addView(hrMetaView);
-        metrics.addView(hrValueView);
-        metrics.addView(hrMetaView2("bpm"));
-        metrics.addView(hrLastView);
-        metrics.addView(space(dp(6)));
-        metrics.addView(hsHrMetaView);
-        metrics.addView(hsHrValueView);
-        metrics.addView(hsHrUnitView);
-        metrics.addView(hsHrLastView);
-        metrics.addView(space(dp(8)));
-        metrics.addView(stepsMetaView);
-        metrics.addView(stepsValueView);
-        metrics.addView(hrMetaView2("total steps"));
-        metrics.addView(stepsLastView);
-        metrics.addView(space(dp(8)));
-        metrics.addView(bloodMetaView);
-        metrics.addView(bloodValueView);
-        metrics.addView(hrMetaView2("raw value, unit unknown"));
-        metrics.addView(bloodLastView);
-        root.addView(metrics);
+        // --- Live metrics ---
+        homeContainer.addView(sectionTitle("Live metrics"));
+        LinearLayout metricsCard = card();
+        // Heart rate (primary)
+        hrMetaView = metricLabel("HEART RATE");
+        hrValueView = metricValueBig("--");
+        hrLastView = metricMeta("no data");
+        metricsCard.addView(hrMetaView);
+        metricsCard.addView(hrValueView);
+        metricsCard.addView(metricMeta("bpm"));
+        metricsCard.addView(hrLastView);
+        com.m99.customwatchapp.ui.WatchUi.addDivider(this, metricsCard);
+        // Steps (primary)
+        stepsMetaView = metricLabel("STEPS");
+        stepsValueView = metricValueBig("--");
+        stepsLastView = metricMeta("no data");
+        metricsCard.addView(stepsMetaView);
+        metricsCard.addView(stepsValueView);
+        metricsCard.addView(metricMeta("total today"));
+        metricsCard.addView(stepsLastView);
+        com.m99.customwatchapp.ui.WatchUi.addDivider(this, metricsCard);
+        // Secondary metrics row-like blocks
+        TextView hsHrMetaView = metricLabel("HR (HSYSTEM)");
+        hsHrValueView = metricValueSmall("--");
+        hsHrLastView = metricMeta("no data");
+        metricsCard.addView(hsHrMetaView);
+        metricsCard.addView(hsHrValueView);
+        metricsCard.addView(metricMeta("bpm · read-only"));
+        metricsCard.addView(hsHrLastView);
+        com.m99.customwatchapp.ui.WatchUi.addDivider(this, metricsCard);
+        TextView spo2Title = metricLabel("SpO2 / OSSIGENO");
+        spo2ValueView = metricValueSmall("--");
+        spo2LastView = metricMeta("no data");
+        metricsCard.addView(spo2Title);
+        metricsCard.addView(spo2ValueView);
+        metricsCard.addView(metricMeta("% (quando disponibile)"));
+        metricsCard.addView(spo2LastView);
+        com.m99.customwatchapp.ui.WatchUi.addDivider(this, metricsCard);
+        TextView bpTitle = metricLabel("PRESSIONE SANGUIGNA");
+        bpValueView = metricValueSmall("--");
+        bpLastView = metricMeta("no data");
+        metricsCard.addView(bpTitle);
+        metricsCard.addView(bpValueView);
+        metricsCard.addView(metricMeta("mmHg · non disponibile"));
+        metricsCard.addView(bpLastView);
+        homeContainer.addView(metricsCard);
 
-        root.addView(sectionTitle("Settings"));
-        LinearLayout settings = card();
-        settings.addView(normalText("Sensor interval (no steps, 30s-24h)", 13));
-        LinearLayout hrRow = new LinearLayout(this);
-        hrRow.setOrientation(LinearLayout.HORIZONTAL);
-        hrRow.setGravity(Gravity.CENTER_VERTICAL);
-        Button minus = smallBtn("-");
-        Button plus = smallBtn("+");
-        hrIntervalView = boldText("60s", 18);
-        hrIntervalView.setGravity(Gravity.CENTER);
-        hrIntervalView.setPadding(dp(12), 0, dp(12), 0);
-        minus.setOnClickListener(v -> adjustHrInterval(-1));
-        plus.setOnClickListener(v -> adjustHrInterval(1));
-        hrRow.addView(minus);
-        hrRow.addView(hrIntervalView);
-        hrRow.addView(plus);
-        settings.addView(hrRow);
-        settings.addView(normalText("Presets: 30s..24h. Steps excluded.", 11));
-        settings.addView(space(dp(8)));
-        settings.addView(normalText("Blood/oxygen source", 13));
-        bloodSourceBtn = smallBtn("Blood source: --");
-        bloodSourceBtn.setOnClickListener(v -> toggleBloodSource());
-        settings.addView(bloodSourceBtn);
-        settings.addView(normalText("Default: hsystemassist (existing). Raw: best-effort read-only sysfs probe, no fake data.", 11));
-        settings.addView(space(dp(8)));
-        settings.addView(normalText("Theme", 13));
-        Button themeBtn = smallBtn("Theme: " + themeLabel(getSavedThemeMode()));
-        themeBtn.setOnClickListener(v -> toggleThemeMode());
-        settings.addView(themeBtn);
-        settings.addView(space(dp(8)));
-        settings.addView(normalText("System", 13));
-        Button engBtn = smallBtn("Open Engineering Mode");
-        engBtn.setOnClickListener(v -> openEngineeringMode());
-        settings.addView(engBtn);
-        settings.addView(space(dp(8)));
-        settings.addView(normalText("Alarms", 13));
-        Button alarmsBtn = smallBtn("Open Alarms");
-        alarmsBtn.setOnClickListener(v -> openSystemIntent(new Intent(AlarmClock.ACTION_SHOW_ALARMS), "alarms"));
-        settings.addView(alarmsBtn);
-        Button alarmModeBtn = smallBtn("Alarm sync mode");
+        // --- Quick actions ---
+        homeContainer.addView(sectionTitle("Quick actions"));
+        LinearLayout actions = card();
+        Button alarmModeBtn = com.m99.customwatchapp.ui.WatchUi.secondaryButton(this, "Alarm sync");
         alarmModeBtn.setOnClickListener(v -> startActivity(new Intent(MainActivity.this, com.m99.customwatchapp.alarms.AlarmClockChooserActivity.class)));
-        settings.addView(alarmModeBtn);
-        Button alarmResyncBtn = smallBtn("Resync alarms now");
+        actions.addView(alarmModeBtn, fullWidthBtnLp(0));
+
+        Button alarmsBtn = com.m99.customwatchapp.ui.WatchUi.secondaryButton(this, "Open alarms");
+        alarmsBtn.setOnClickListener(v -> openSystemIntent(new Intent(AlarmClock.ACTION_SHOW_ALARMS), "alarms"));
+        actions.addView(alarmsBtn, fullWidthBtnLp(8));
+
+        Button alarmResyncBtn = com.m99.customwatchapp.ui.WatchUi.secondaryButton(this, "Resync alarms now");
         alarmResyncBtn.setOnClickListener(v -> {
             WatchForegroundService svc = WatchForegroundService.getInstance();
             if (svc != null) {
@@ -285,115 +268,168 @@ public class MainActivity extends AppCompatActivity {
             }
             render();
         });
-        settings.addView(alarmResyncBtn);
-        root.addView(settings);
+        actions.addView(alarmResyncBtn, fullWidthBtnLp(8));
+        homeContainer.addView(actions);
 
-        root.addView(sectionTitle("Tools"));
+        // --- Tools ---
+        homeContainer.addView(sectionTitle("Tools"));
         LinearLayout toolsCard = card();
-        LinearLayout toolsRow = new LinearLayout(this);
-        toolsRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button stopwatchBtn = smallBtn("Stopwatch");
-        stopwatchBtn.setOnClickListener(v -> openClockAppFallback("stopwatch"));
-        Button timerBtn = smallBtn("Timer");
-        timerBtn.setOnClickListener(v -> openSystemIntent(new Intent(AlarmClock.ACTION_SHOW_TIMERS), "timer"));
-        Button clockToolBtn = smallBtn("Clock");
-        clockToolBtn.setOnClickListener(v -> openClockAppFallback("world clock"));
-        LinearLayout.LayoutParams toolLp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        toolLp1.setMarginEnd(dp(4));
-        LinearLayout.LayoutParams toolLp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        toolLp2.setMarginEnd(dp(4));
-        LinearLayout.LayoutParams toolLp3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        toolsRow.addView(stopwatchBtn, toolLp1);
-        toolsRow.addView(timerBtn, toolLp2);
-        toolsRow.addView(clockToolBtn, toolLp3);
-        toolsCard.addView(toolsRow);
-
-        LinearLayout toolsRow2 = new LinearLayout(this);
-        toolsRow2.setOrientation(LinearLayout.HORIZONTAL);
-        toolsRow2.setPadding(0, dp(6), 0, 0);
-        Button weatherBtn = smallBtn("Weather");
+        Button weatherBtn = toolBtn("Weather");
         weatherBtn.setOnClickListener(v -> startActivity(new Intent(MainActivity.this, WeatherActivity.class)));
-        Button musicBtn = smallBtn("Music");
+        toolsCard.addView(weatherBtn, fullWidthBtnLp(0));
+        Button musicBtn = toolBtn("Music");
         musicBtn.setOnClickListener(v -> startActivity(new Intent(MainActivity.this, MusicActivity.class)));
-        LinearLayout.LayoutParams toolLp4 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        toolLp4.setMarginEnd(dp(4));
-        LinearLayout.LayoutParams toolLp5 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        toolsRow2.addView(weatherBtn, toolLp4);
-        toolsRow2.addView(musicBtn, toolLp5);
-        toolsCard.addView(toolsRow2);
-
-        LinearLayout toolsRow3 = new LinearLayout(this);
-        toolsRow3.setOrientation(LinearLayout.HORIZONTAL);
-        toolsRow3.setPadding(0, dp(6), 0, 0);
-        Button remindersBtn = smallBtn("Reminders");
-        remindersBtn.setOnClickListener(v -> openInstalledApp(new String[]{"com.srsm.calendar","com.android.calendar"}, "reminders"));
-        Button calendarBtn = smallBtn("Calendar");
-        calendarBtn.setOnClickListener(v -> openCalendarApp());
-        LinearLayout.LayoutParams toolLp6 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        toolLp6.setMarginEnd(dp(4));
-        LinearLayout.LayoutParams toolLp7 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        toolsRow3.addView(remindersBtn, toolLp6);
-        toolsRow3.addView(calendarBtn, toolLp7);
-        toolsCard.addView(toolsRow3);
-
-        LinearLayout toolsRow4 = new LinearLayout(this);
-        toolsRow4.setOrientation(LinearLayout.HORIZONTAL);
-        toolsRow4.setPadding(0, dp(6), 0, 0);
-        Button loyaltyBtn = smallBtn("Loyalty cards");
+        toolsCard.addView(musicBtn, fullWidthBtnLp(8));
+        Button loyaltyBtn = toolBtn("Loyalty cards");
         loyaltyBtn.setOnClickListener(v -> startActivity(new Intent(MainActivity.this, LoyaltyCardsActivity.class)));
-        Button cannedBtn = smallBtn("Canned msgs");
+        toolsCard.addView(loyaltyBtn, fullWidthBtnLp(8));
+        Button contactsBtn = toolBtn("Contacts");
+        contactsBtn.setOnClickListener(v -> startActivity(new Intent(MainActivity.this, ContactsActivity.class)));
+        toolsCard.addView(contactsBtn, fullWidthBtnLp(8));
+        Button cannedBtn = toolBtn("Canned messages");
         cannedBtn.setOnClickListener(v -> startActivity(new Intent(MainActivity.this, com.m99.customwatchapp.notifications.CannedMessagesActivity.class)));
-        LinearLayout.LayoutParams toolLp8 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        toolLp8.setMarginEnd(dp(4));
-        LinearLayout.LayoutParams toolLp9 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        toolsRow4.addView(loyaltyBtn, toolLp8);
-        toolsRow4.addView(cannedBtn, toolLp9);
-        toolsCard.addView(toolsRow4);
-        root.addView(toolsCard);
+        toolsCard.addView(cannedBtn, fullWidthBtnLp(8));
+        Button remindersBtn = toolBtn("Reminders");
+        remindersBtn.setOnClickListener(v -> openInstalledApp(new String[]{"com.srsm.calendar","com.android.calendar"}, "reminders"));
+        toolsCard.addView(remindersBtn, fullWidthBtnLp(8));
+        Button calendarBtn = toolBtn("Calendar");
+        calendarBtn.setOnClickListener(v -> openCalendarApp());
+        toolsCard.addView(calendarBtn, fullWidthBtnLp(8));
+        homeContainer.addView(toolsCard);
 
-        root.addView(sectionTitle("Sensors / capabilities"));
+        // --- Settings ---
+        homeContainer.addView(sectionTitle("Settings"));
+        LinearLayout settings = card();
+        settings.addView(metricLabelLeft("Sensor interval"));
+        settings.addView(com.m99.customwatchapp.ui.WatchUi.body(this, "No steps. Range 30s–24h.", 12));
+        LinearLayout hrRow = new LinearLayout(this);
+        hrRow.setOrientation(LinearLayout.HORIZONTAL);
+        hrRow.setGravity(Gravity.CENTER_VERTICAL);
+        hrRow.setPadding(0, dp(8), 0, 0);
+        Button minus = com.m99.customwatchapp.ui.WatchUi.secondaryButton(this, "−");
+        minus.setTextSize(20);
+        Button plus = com.m99.customwatchapp.ui.WatchUi.secondaryButton(this, "+");
+        plus.setTextSize(20);
+        hrIntervalView = com.m99.customwatchapp.ui.WatchUi.metricValueSmall(this, "60s");
+        hrIntervalView.setGravity(Gravity.CENTER);
+        hrIntervalView.setTextSize(22);
+        minus.setOnClickListener(v -> adjustHrInterval(-1));
+        plus.setOnClickListener(v -> adjustHrInterval(1));
+        LinearLayout.LayoutParams pm = new LinearLayout.LayoutParams(dp(56), dp(48));
+        hrRow.addView(minus, pm);
+        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        hrRow.addView(hrIntervalView, ivLp);
+        hrRow.addView(plus, new LinearLayout.LayoutParams(dp(56), dp(48)));
+        settings.addView(hrRow);
+        settings.addView(com.m99.customwatchapp.ui.WatchUi.space(this, 10));
+        settings.addView(metricLabelLeft("Theme"));
+        Button themeBtn = com.m99.customwatchapp.ui.WatchUi.secondaryButton(this, "Theme: " + themeLabel(getSavedThemeMode()));
+        themeBtn.setOnClickListener(v -> toggleThemeMode());
+        settings.addView(themeBtn, fullWidthBtnLp(6));
+        settings.addView(com.m99.customwatchapp.ui.WatchUi.space(this, 10));
+        settings.addView(metricLabelLeft("System"));
+        Button engBtn = com.m99.customwatchapp.ui.WatchUi.secondaryButton(this, "Open Engineering Mode");
+        engBtn.setOnClickListener(v -> openEngineeringMode());
+        settings.addView(engBtn, fullWidthBtnLp(6));
+        homeContainer.addView(settings);
+
+        // --- Sensors / capabilities ---
+        homeContainer.addView(sectionTitle("Sensors / capabilities"));
         LinearLayout capsCard = card();
-        capsView = normalText("-", 12);
+        capsView = com.m99.customwatchapp.ui.WatchUi.body(this, "-", 13);
+        capsView.setLineSpacing(dp(2), 1f);
         capsCard.addView(capsView);
-        Button probeBtn = smallBtn("Probe steps");
+        Button probeBtn = com.m99.customwatchapp.ui.WatchUi.secondaryButton(this, "Probe steps");
         probeBtn.setOnClickListener(v -> runStepsProbe());
-        capsCard.addView(probeBtn);
-        Button probeSourcesBtn = smallBtn("Probe step sources");
+        capsCard.addView(probeBtn, fullWidthBtnLp(10));
+        Button probeSourcesBtn = com.m99.customwatchapp.ui.WatchUi.secondaryButton(this, "Probe step sources");
         probeSourcesBtn.setOnClickListener(v -> runStepSourcesProbe());
-        capsCard.addView(probeSourcesBtn);
-        root.addView(capsCard);
+        capsCard.addView(probeSourcesBtn, fullWidthBtnLp(8));
+        homeContainer.addView(capsCard);
 
-        root.addView(sectionTitle("Log"));
+        // --- Logs tab ---
+        logsContainer.addView(sectionTitle("HTTP server"));
+        LinearLayout httpCard = card();
+        httpCard.addView(com.m99.customwatchapp.ui.WatchUi.body(this, "Server locale per debug/log (usato anche dall'IA).", 12));
+        httpToggleBtn = com.m99.customwatchapp.ui.WatchUi.primaryButton(this, "Start HTTP");
+        httpToggleBtn.setTextSize(14);
+        httpToggleBtn.setOnClickListener(v -> toggleHttpServer());
+        httpCard.addView(httpToggleBtn, fullWidthBtnLp(8));
+        logsContainer.addView(httpCard);
+
+        logsContainer.addView(sectionTitle("Diagnostics / log"));
         LinearLayout logCard = card();
-        logCard.addView(normalText("Log categories:", 12));
+        logCard.addView(metricLabelLeft("Log categories"));
+        logCard.addView(com.m99.customwatchapp.ui.WatchUi.body(this, "Enable only what you need on watch.", 12));
         logCard.addView(buildLogCategoryCheckboxes());
-        Button clear = smallBtn("Clear log");
+        Button clear = com.m99.customwatchapp.ui.WatchUi.secondaryButton(this, "Clear log");
         clear.setOnClickListener(v -> { LogStore.getInstance().clear(); render(); });
-        logCard.addView(clear);
-        logView = normalText("", 11);
+        logCard.addView(clear, fullWidthBtnLp(8));
+        logView = com.m99.customwatchapp.ui.WatchUi.body(this, "", 12);
+        logView.setTypeface(Typeface.MONOSPACE);
+        logView.setPadding(0, dp(10), 0, 0);
         logCard.addView(logView);
-        root.addView(logCard);
+        logsContainer.addView(logCard);
 
-        TextView versionView = normalText(
-                "v" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")",
-                11);
+        TextView versionView = com.m99.customwatchapp.ui.WatchUi.body(this,
+                "v" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")", 12);
         versionView.setGravity(Gravity.CENTER_HORIZONTAL);
-        versionView.setPadding(0, dp(4), 0, dp(8));
+        versionView.setPadding(0, dp(8), 0, dp(10));
         root.addView(versionView);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
-        scroll.setBackgroundColor(ContextCompat.getColor(this, R.color.gbw_background));
+        scroll.setBackgroundColor(com.m99.customwatchapp.ui.WatchUi.color(this, R.color.gbw_background));
         scroll.addView(root);
+        showTab(false);
         return scroll;
     }
 
     private TextView hrMetaView2(String text) {
-        TextView t = normalText(text, 11);
-        t.setGravity(Gravity.CENTER_HORIZONTAL);
+        return metricMeta(text);
+    }
+
+    private TextView metricLabel(String text) {
+        TextView t = com.m99.customwatchapp.ui.WatchUi.metricLabel(this, text);
+        t.setTextColor(com.m99.customwatchapp.ui.WatchUi.color(this, R.color.gbw_text_secondary));
         return t;
     }
+
+    private TextView metricLabelLeft(String text) {
+        TextView t = com.m99.customwatchapp.ui.WatchUi.label(this, text);
+        t.setTextSize(14);
+        t.setTextColor(com.m99.customwatchapp.ui.WatchUi.color(this, R.color.gbw_text_primary));
+        return t;
+    }
+
+    private TextView metricValueBig(String text) {
+        TextView t = com.m99.customwatchapp.ui.WatchUi.metricValue(this, text);
+        t.setTextSize(34);
+        return t;
+    }
+
+    private TextView metricValueSmall(String text) {
+        return com.m99.customwatchapp.ui.WatchUi.metricValueSmall(this, text);
+    }
+
+    private TextView metricMeta(String text) {
+        return com.m99.customwatchapp.ui.WatchUi.metricMeta(this, text);
+    }
+
+    private Button toolBtn(String text) {
+        Button b = com.m99.customwatchapp.ui.WatchUi.secondaryButton(this, text);
+        b.setGravity(Gravity.CENTER);
+        return b;
+    }
+
+    private LinearLayout.LayoutParams fullWidthBtnLp(int topDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(topDp);
+        return lp;
+    }
+
 
     private void applySavedThemeMode() {
         String mode = getSavedThemeMode();
@@ -510,6 +546,19 @@ public class MainActivity extends AppCompatActivity {
                 : "HSystemAssist (default)";
     }
 
+    private void showTab(boolean logs) {
+        if (homeContainer != null) homeContainer.setVisibility(logs ? android.view.View.GONE : android.view.View.VISIBLE);
+        if (logsContainer != null) logsContainer.setVisibility(logs ? android.view.View.VISIBLE : android.view.View.GONE);
+        if (tabHomeBtn != null) {
+            tabHomeBtn.setBackgroundResource(logs ? R.drawable.gbw_btn_secondary : R.drawable.gbw_btn_primary);
+            tabHomeBtn.setTextColor(ContextCompat.getColor(this, logs ? R.color.gbw_text_primary : R.color.gbw_background));
+        }
+        if (tabLogsBtn != null) {
+            tabLogsBtn.setBackgroundResource(logs ? R.drawable.gbw_btn_primary : R.drawable.gbw_btn_secondary);
+            tabLogsBtn.setTextColor(ContextCompat.getColor(this, logs ? R.color.gbw_background : R.color.gbw_text_primary));
+        }
+    }
+
     private void toggleHttpServer() {
         WatchForegroundService svc = WatchForegroundService.getInstance();
         if (svc == null) { WatchForegroundService.start(this); render(); return; }
@@ -539,8 +588,10 @@ public class MainActivity extends AppCompatActivity {
             final String cat = c[0];
             CheckBox cb = new CheckBox(this);
             cb.setText(c[1]);
-            cb.setTextSize(12);
-            cb.setTextColor(ContextCompat.getColor(this, R.color.gbw_text_secondary));
+            cb.setTextSize(14);
+            cb.setMinHeight(dp(48));
+            cb.setPadding(dp(6), dp(8), dp(6), dp(8));
+            cb.setTextColor(ContextCompat.getColor(this, R.color.gbw_text_primary));
             cb.setChecked(LogStore.getInstance().isEnabled(cat));
             cb.setOnCheckedChangeListener((buttonView, isChecked) -> {
                 LogStore.getInstance().setEnabled(MainActivity.this, cat, isChecked);
@@ -591,7 +642,8 @@ public class MainActivity extends AppCompatActivity {
             WatchForegroundService svc = WatchForegroundService.getInstance();
             String hr = "--", hrMeta = "no data";
             String steps = "--", stepsMeta = "no data";
-            String blood = "--", bloodMeta = "no data";
+            String spo2 = "--", spo2Meta = "no data";
+            String bp = "--", bpMeta = "no data";
             String hsHr = "--", hsHrMeta = "no data";
             String caps = "-";
             try {
@@ -606,15 +658,26 @@ public class MainActivity extends AppCompatActivity {
                         steps = String.format(Locale.US, "%.0f", stS.valueNum);
                         stepsMeta = "last: " + age(stS.ts) + " ago";
                     }
-                    SampleEntity blS = svc.getDatabase().watchDao().getLatestSample("blood");
-                    if (blS != null && blS.valueNum != null) {
-                        double bv = blS.valueNum;
-                        if (Math.abs(bv - Math.rint(bv)) < 0.0001d) {
-                            blood = String.format(Locale.US, "%.0f", bv);
-                        } else {
-                            blood = String.format(Locale.US, "%.2f", bv);
-                        }
-                        bloodMeta = "last: " + age(blS.ts) + " ago";
+                    // SpO2: prefer explicit spo2 sensor, fallback to legacy/raw "blood" only if source indicates spo2
+                    SampleEntity spS = svc.getDatabase().watchDao().getLatestSample("spo2");
+                    SampleEntity legacy = (spS == null) ? svc.getDatabase().watchDao().getLatestSample("blood") : null;
+                    SampleEntity chosen = spS != null ? spS : legacy;
+                    if (chosen != null && chosen.valueNum != null) {
+                        double bv = chosen.valueNum;
+                        spo2 = String.format(Locale.US, "%.0f%%", bv);
+                        spo2Meta = "last: " + age(chosen.ts) + " ago";
+                        if (chosen.source != null && !chosen.source.isEmpty()) spo2Meta += " · " + chosen.source;
+                    } else {
+                        spo2Meta = "non disponibile";
+                    }
+                    // Blood pressure: separate sensor (not available on this watch currently)
+                    SampleEntity bpS = svc.getDatabase().watchDao().getLatestSample("blood_pressure");
+                    if (bpS != null && bpS.valueNum != null) {
+                        bp = String.format(Locale.US, "%.0f mmHg", bpS.valueNum);
+                        bpMeta = "last: " + age(bpS.ts) + " ago";
+                        if (bpS.source != null && !bpS.source.isEmpty()) bpMeta += " · " + bpS.source;
+                    } else {
+                        bpMeta = "non disponibile";
                     }
                     SampleEntity hsHrS = svc.getDatabase().watchDao().getLatestSample("hsystem_heart_rate");
                     if (hsHrS != null && hsHrS.valueNum != null) {
@@ -634,7 +697,8 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception ignored) { }
             latestHrText = hr; latestHrMeta = hrMeta;
             latestStepsText = steps; latestStepsMeta = stepsMeta;
-            latestBloodText = blood; latestBloodMeta = bloodMeta;
+            latestSpo2Text = spo2; latestSpo2Meta = spo2Meta;
+            latestBpText = bp; latestBpMeta = bpMeta;
             latestHsHrText = hsHr; latestHsHrMeta = hsHrMeta;
             capsText = caps;
             handler.post(this::render);
@@ -670,76 +734,41 @@ public class MainActivity extends AppCompatActivity {
         if (hsHrLastView != null) hsHrLastView.setText(latestHsHrMeta);
         stepsValueView.setText(latestStepsText);
         stepsLastView.setText(latestStepsMeta);
-        bloodValueView.setText(latestBloodText);
-        bloodLastView.setText(latestBloodMeta);
+        spo2ValueView.setText(latestSpo2Text);
+        spo2LastView.setText(latestSpo2Meta);
+        bpValueView.setText(latestBpText);
+        bpLastView.setText(latestBpMeta);
         hrIntervalView.setText(formatIntervalSec(hrSec));
-        if (bloodSourceBtn != null) {
-            bloodSourceBtn.setText("Blood source: " + bloodSourceLabel(bloodSource));
-        }
-        if (bloodMetaView != null) {
-            if (WatchForegroundService.BLOOD_SOURCE_RAW.equalsIgnoreCase(bloodSource)) {
-                bloodMetaView.setText("Blood (raw sysfs probe)");
-            } else {
-                bloodMetaView.setText("Blood (hsystem type 6)");
-            }
-        }
         capsView.setText(capsText);
         logView.setText(LogStore.getInstance().tail(25));
     }
-
-    // --- UI helpers ---
-    private LinearLayout card() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
-        int p = dp(10);
-        l.setPadding(p, p, p, p);
-        l.setBackgroundColor(ContextCompat.getColor(this, R.color.gbw_card_background));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(8);
-        l.setLayoutParams(lp);
-        return l;
-    }
-    private TextView sectionTitle(String s) {
-        TextView t = boldText(s, 13);
-        t.setPadding(0, dp(8), 0, dp(4));
-        t.setTextColor(ContextCompat.getColor(this, R.color.gbw_accent));
-        return t;
-    }
+    // --- UI helpers (Night Instrument / watch-safe) ---
+    private LinearLayout card() { return com.m99.customwatchapp.ui.WatchUi.card(this); }
+    private TextView sectionTitle(String s) { return com.m99.customwatchapp.ui.WatchUi.sectionTitle(this, s); }
     private TextView boldText(String s, int size) {
         TextView t = new TextView(this);
         t.setText(s);
-        t.setTextSize(size);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextSize(Math.max(14, size));
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         t.setTextColor(ContextCompat.getColor(this, R.color.gbw_text_primary));
         return t;
     }
-    private TextView normalText(String s, int size) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(size);
-        t.setTextColor(ContextCompat.getColor(this, R.color.gbw_text_secondary));
-        return t;
-    }
-    private Button smallBtn(String s) {
-        Button b = new Button(this);
-        b.setText(s);
-        b.setTextSize(12);
-        b.setMinHeight(0);
-        b.setMinimumHeight(0);
-        b.setPadding(dp(10), dp(6), dp(10), dp(6));
-        return b;
-    }
-    private Space space(int h) { Space s = new Space(this); s.setMinimumHeight(h); return s; }
-    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+    private TextView normalText(String s, int size) { return com.m99.customwatchapp.ui.WatchUi.body(this, s, Math.max(12, size)); }
+    private Button smallBtn(String s) { return com.m99.customwatchapp.ui.WatchUi.smallButton(this, s); }
+    private Space space(int h) { return com.m99.customwatchapp.ui.WatchUi.space(this, Math.max(4, (int)(h / Math.max(1f, getResources().getDisplayMetrics().density)))); }
+    private int dp(int v) { return com.m99.customwatchapp.ui.WatchUi.dp(this, v); }
 
     private void requestBasePermissions() {
         List<String> missing = new java.util.ArrayList<>();
-        String[] perms;
+        List<String> perms = new java.util.ArrayList<>();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            perms = new String[] { Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.BODY_SENSORS };
-        } else {
-            perms = new String[] { Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.BODY_SENSORS };
+            perms.add(Manifest.permission.BLUETOOTH_CONNECT);
+            perms.add(Manifest.permission.BLUETOOTH_ADVERTISE);
         }
+        perms.add(Manifest.permission.ACCESS_FINE_LOCATION);
+        perms.add(Manifest.permission.BODY_SENSORS);
+        perms.add(Manifest.permission.READ_CONTACTS);
+        perms.add(Manifest.permission.WRITE_CONTACTS);
         for (String p : perms) if (ContextCompat.checkSelfPermission(this, p) != PackageManager.PERMISSION_GRANTED) missing.add(p);
         if (!missing.isEmpty()) ActivityCompat.requestPermissions(this, missing.toArray(new String[0]), REQ_PERMS);
     }

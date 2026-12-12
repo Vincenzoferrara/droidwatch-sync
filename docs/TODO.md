@@ -41,3 +41,10 @@ Show phone progress notifications (e.g. file download/upload) on the watch as th
 
 ### Notes
 - Bangle standard `notify` has no progress fields; any support would need a careful non-standard extension.
+
+## Recent updates
+- [x] App name refs updated to `droidwatch-sync` (watch-side).
+- [x] Call route choice: default phone via GB (phone SIM), secondary watch SIM/local dialer (Fossify/system).
+- [x] Remote-call status screen kept minimal (End/Audio/Open Phone/Fossify); no fake remote DTMF/mute.
+- [x] GB native “Share text to device” supported for DroidWatch Sync: shared text copied to watch Android clipboard.
+- [ ] Shared clipboard watch→phone (bidirectional).

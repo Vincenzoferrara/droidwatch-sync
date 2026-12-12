@@ -150,6 +150,10 @@ public class NusGattServer implements ProtocolHandler.Sender {
         }
     }
 
+    public synchronized boolean isConnected() {
+        return gattServer != null && connectedDevice != null;
+    }
+
     public synchronized boolean sendRaw(String data) {
         if (data == null || data.isEmpty()) return false;
         if (gattServer == null || connectedDevice == null || txCharacteristic == null) {

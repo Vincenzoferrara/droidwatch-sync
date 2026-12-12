@@ -1,4 +1,4 @@
-# Bangle.js Android Watch
+# droidwatch-sync
 
 Android companion app designed to **replace the native/vendor Bluetooth app** and expose watch data to [Gadgetbridge](https://gadgetbridge.org/).
 
@@ -10,6 +10,7 @@ Android companion app designed to **replace the native/vendor Bluetooth app** an
 - [x] **Dismiss notifications** — removes a local notification by ID
 - [x] **Music info** — stores artist, track, duration, and playback state (play/pause/stop)
 - [x] **Music controls** — play/pause/next/previous directly from the watch and from the notification
+- [x] **Share text to watch clipboard (GB native)** — GB “Share” → Gadgetbridge copies shared text into the watch Android clipboard (not a notification)
 - [x] **Find smartwatch** — starts/stops finding the device
 - [x] **Vibration** — vibrates the watch
 - [x] **Alarms** — local sync of position, hour, minute, enabled state, and repeat
@@ -36,7 +37,17 @@ Android companion app designed to **replace the native/vendor Bluetooth app** an
 
 ### To do
 
-- [ ] **Calls** — partial: state is recorded and a local notification is created, but there is no full in-call UI
+- [ ] **Calls** — partial:
+  - [x] Start call from watch via Gadgetbridge (phone SIM, default) or local watch SIM (secondary/local dialer)
+  - [x] If not connected to GB, call falls back to classic system dialer (no GB flow)
+  - [x] Remote-call status UI on watch (big touch targets, small-screen): End / Answer (incoming)
+  - [x] Audio route request from watch (speaker/earpiece/bluetooth/watch) sent to GB (best-effort)
+  - [x] Real/best-effort audio route + mute state reported back from GB to watch UI (no arbitrary default selection)
+  - [x] Mute toggle button on watch (sends command to GB/Fossify API best-effort)
+  - [ ] Real in-call DTMF keypad from watch to phone call (platform-limited; normal app cannot inject DTMF reliably)
+  - [ ] Reliable in-call mic mute/audio route on all phones (Android/Telecom limitation; best-effort only)
+
+> **Note (HFP/Telefonate):** if the watch is connected to the phone as a Bluetooth call device on both sides, it can create a loop and auto-answer calls. Keep only the needed call profile enabled (avoid enabling the phone as "Calls" device on the watch Bluetooth side unless required). HFP/Telefonate may also make Telecom prefer BT audio route and revert speaker/earpiece.
 - [ ] **Calendar (delete/reminders)** — partial: event deletion and reminder parity are not complete
 - [ ] **Time sync (`setTime`)** — partial: command is received/logged, but the app cannot set the privileged system clock
 - [ ] **GPS data** — accepted but ignored (no GPS consumer)
@@ -45,6 +56,7 @@ Android companion app designed to **replace the native/vendor Bluetooth app** an
 - [ ] **Quick replies** — partial: received/saved but not used
 - [ ] **Screenshot** — not implemented, returns a Bangle-style error
 - [ ] **Bangle.js app-loader compatibility** — Espruino JS runtime not implemented
+- [ ] **Shared clipboard watch→phone** — not implemented (only phone→watch via GB native share-text is supported)
 
 ## Developer instructions
 
@@ -61,6 +73,11 @@ Output APK:
 - Use AI (in my case OpenCode) with the REA skill to make reverse engineering of the vendor app easier.
 - On the watch, install the Termux APK and enable SSH so the AI can connect; this is useful because my device does not support ADB.
 - Every time you compile, disconnect and reconnect the device in Gadgetbridge, because new features may not be enabled otherwise.
+
+### Device-specific (non-native) sensor integrations
+- Some metrics (especially **steps** on M99/H20, and some blood-related vendor values) are **not exposed as standard Android sensors**. On this watch they come from vendor services/apps (e.g. `hsystemassist` binder / vendor step providers), so the integration is device-specific.
+- Keep native `SensorManager` collectors generic, but put vendor/app-based integrations in separate classes and split them by device model/support (e.g. `device/M99WatchSupport`, M99-specific collectors/probes).
+- When adding a new watch model, do not mix its vendor hacks into generic collectors: create a dedicated support/probe/collector class and register it only when supported.
 
 ## Supported devices
 - Tested on **M99/H20** (Android 8.1, `minSdk 27 / targetSdk 27`, `compileSdk 34`):

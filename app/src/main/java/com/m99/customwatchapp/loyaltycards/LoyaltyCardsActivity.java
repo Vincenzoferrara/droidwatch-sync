@@ -62,15 +62,12 @@ public class LoyaltyCardsActivity extends AppCompatActivity {
     }
 
     private ScrollView buildRoot() {
-        content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(14);
-        content.setPadding(pad, pad, pad, dp(24));
-        content.setBackgroundColor(ContextCompat.getColor(this, R.color.gbw_background));
+        content = com.m99.customwatchapp.ui.WatchUi.root(this);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(ContextCompat.getColor(this, R.color.gbw_background));
+        scroll.setClipToPadding(false);
+        scroll.setBackgroundColor(com.m99.customwatchapp.ui.WatchUi.color(this, R.color.gbw_background));
         scroll.addView(content);
         return scroll;
     }
@@ -118,32 +115,28 @@ public class LoyaltyCardsActivity extends AppCompatActivity {
     }
 
     private LinearLayout buildRow(LoyaltyCardEntity card) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.VERTICAL);
-        int p = dp(10);
-        row.setPadding(p, p, p, p);
-        row.setBackgroundColor(ContextCompat.getColor(this, R.color.gbw_card_background));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(8);
-        row.setLayoutParams(lp);
+        LinearLayout row = com.m99.customwatchapp.ui.WatchUi.card(this);
         row.setClickable(true);
+        row.setForeground(ContextCompat.getDrawable(this, android.R.drawable.list_selector_background));
         row.setOnClickListener(v -> showDetail(card));
 
         String name = nonEmpty(card.name) ? card.name.trim() : "(unnamed card)";
-        TextView nameView = normalText(name, 15, R.color.gbw_text_primary);
-        nameView.setTypeface(Typeface.DEFAULT_BOLD);
+        TextView nameView = normalText(name, 17, R.color.gbw_text_primary);
+        nameView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         row.addView(nameView);
 
         StringBuilder meta = new StringBuilder();
         meta.append(nonEmpty(card.type) ? card.type.trim() : "unknown type");
         String preview = previewValue(card.value);
         if (nonEmpty(preview)) meta.append(" · ").append(preview);
-        TextView metaView = normalText(meta.toString(), 12, R.color.gbw_text_secondary);
+        TextView metaView = normalText(meta.toString(), 13, R.color.gbw_text_secondary);
+        metaView.setPadding(0, dp(4), 0, 0);
         row.addView(metaView);
 
         if (nonEmpty(card.balance)) {
-            row.addView(normalText("Balance: " + card.balance.trim(), 12, R.color.gbw_text_secondary));
+            TextView bal = normalText("Balance: " + card.balance.trim(), 14, R.color.gbw_accent);
+            bal.setPadding(0, dp(6), 0, 0);
+            row.addView(bal);
         }
 
         return row;

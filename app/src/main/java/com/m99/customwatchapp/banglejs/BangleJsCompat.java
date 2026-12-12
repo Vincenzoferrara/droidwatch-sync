@@ -44,9 +44,12 @@ public class BangleJsCompat {
         void onBangleHttp(JSONObject bangleMsg) throws Exception;
         void onBangleCannedMessages(JSONArray messages) throws Exception;
         void onBangleLoyaltyCards(JSONArray cards) throws Exception;
+        void onBangleContacts(JSONArray contacts) throws Exception;
         void onBangleNav(JSONObject bangleMsg) throws Exception;
         void onBangleIsNavigationActive() throws Exception;
         void onBangleAudio(double volume) throws Exception;
+        void onBangleCallAudioRequest(String source) throws Exception;
+        void onBangleClipboard(String text) throws Exception;
         void onBangleRawCommand(String command) throws Exception;
         void onBangleLog(String msg);
     }
@@ -185,6 +188,9 @@ public class BangleJsCompat {
             case "call":
                 if (listener != null) listener.onBangleCall(json);
                 break;
+            case "callaudio":
+                if (listener != null) listener.onBangleCallAudioRequest(json.optString("source", "watch"));
+                break;
             case "find":
                 boolean start = json.optBoolean("n", false);
                 if (listener != null) listener.onBangleFind(start);
@@ -258,10 +264,26 @@ public class BangleJsCompat {
                 log("cards received count=" + (cards != null ? cards.length() : 0));
                 if (listener != null) listener.onBangleLoyaltyCards(cards);
                 break;
+
+            case "contacts":
+                // {"t":"contacts","d":[{"name":"...","number":"..."}, ...]}
+                JSONArray contacts = json.optJSONArray("d");
+                log("contacts received count=" + (contacts != null ? contacts.length() : 0));
+                if (listener != null) listener.onBangleContacts(contacts);
+                break;
+
+            case "contacts-":
+                log("contacts clear received");
+                if (listener != null) listener.onBangleContacts(new JSONArray());
+                break;
             case "audio":
                 double vol = json.optDouble("v", -1);
                 log("audio volume received: " + vol);
                 if (listener != null) listener.onBangleAudio(vol);
+                break;
+            case "clipboard":
+                log("clipboard text received len=" + json.optString("text", "").length());
+                if (listener != null) listener.onBangleClipboard(json.optString("text", ""));
                 break;
             case "error":
                 log("GB error message: " + json.optString("err", json.toString()));
@@ -402,6 +424,48 @@ public class BangleJsCompat {
             sendJson(o);
         } catch (JSONException e) {
             Log.w(TAG, "sendCall failed", e);
+        }
+    }
+
+    /**
+     * Ask the phone to route the active call audio to the given source.
+     * Real routing is controlled by the phone (call is on phone SIM). This is a best-effort hint.
+     * source: "phone" | "speaker" | "bluetooth" | "watch"
+     */
+    public boolean sendCallAudio(String source) {
+        String normalized = source == null ? "" : source.trim().toLowerCase(java.util.Locale.US);
+        if (normalized.isEmpty()) normalized = "phone";
+        try {
+            JSONObject o = new JSONObject();
+            o.put("t", "call");
+            o.put("n", "audio");
+            o.put("source", normalized);
+            return sendJson(o);
+        } catch (JSONException e) {
+            Log.w(TAG, "sendCallAudio failed", e);
+            return false;
+        }
+    }
+
+    /**
+     * Ask the phone (via Gadgetbridge) to start a call to the given number.
+     * Sends {"t":"call","n":"start","number":"..."}.
+     */
+    public boolean sendCallStart(String number) {
+        String normalized = number == null ? "" : number.trim();
+        if (normalized.isEmpty()) {
+            Log.w(TAG, "sendCallStart ignored: empty number");
+            return false;
+        }
+        try {
+            JSONObject o = new JSONObject();
+            o.put("t", "call");
+            o.put("n", "start");
+            o.put("number", normalized);
+            return sendJson(o);
+        } catch (JSONException e) {
+            Log.w(TAG, "sendCallStart failed", e);
+            return false;
         }
     }
 

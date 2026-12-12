@@ -24,14 +24,8 @@ public class NotificationDetailActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         float d = getResources().getDisplayMetrics().density;
-        int padH = (int) (16 * d);
-        int padV = (int) (14 * d);
-        int padBottom = (int) (28 * d); // extra bottom margin for small/round screens
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(padH, padV, padH, padBottom);
-        root.setBackgroundColor(ContextCompat.getColor(this, R.color.gbw_background));
+        LinearLayout root = com.m99.customwatchapp.ui.WatchUi.root(this);
 
         String app = getIntent().getStringExtra(EXTRA_APP);
         String title = getIntent().getStringExtra(EXTRA_TITLE);
@@ -44,43 +38,43 @@ public class NotificationDetailActivity extends AppCompatActivity {
             if (svc != null) svc.sendBangleNotifyOpen(gbId);
         }
 
-        TextView appView = new TextView(this);
-        appView.setTextSize(12);
-        appView.setTextColor(ContextCompat.getColor(this, R.color.gbw_text_secondary));
-        appView.setText(app != null ? app : "");
-        appView.setPadding(0, 0, 0, (int) (2 * d));
-        root.addView(appView);
+        root.addView(com.m99.customwatchapp.ui.WatchUi.sectionTitle(this, "Notification"));
+        LinearLayout card = com.m99.customwatchapp.ui.WatchUi.card(this);
+
+        TextView appView = com.m99.customwatchapp.ui.WatchUi.label(this, (app != null && !app.trim().isEmpty()) ? app : "Phone");
+        appView.setTextColor(com.m99.customwatchapp.ui.WatchUi.color(this, R.color.gbw_accent));
+        card.addView(appView);
 
         TextView titleView = new TextView(this);
-        titleView.setTextSize(15);
-        titleView.setPadding(0, (int) (4 * d), 0, (int) (8 * d));
-        titleView.setTextColor(ContextCompat.getColor(this, R.color.gbw_text_primary));
+        titleView.setTextSize(18);
+        titleView.setPadding(0, (int) (6 * d), 0, (int) (10 * d));
+        titleView.setTextColor(com.m99.customwatchapp.ui.WatchUi.color(this, R.color.gbw_text_primary));
+        titleView.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
         titleView.setText(title != null ? title : "");
-        root.addView(titleView);
+        card.addView(titleView);
 
         Bitmap pic = NotificationHelper.getLastPicture();
         if (pic != null) {
             ImageView iv = new ImageView(this);
             iv.setAdjustViewBounds(true);
-            iv.setMaxHeight((int) (140 * d));
+            iv.setMaxHeight((int) (160 * d));
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            iv.setPadding(0, 0, 0, (int) (8 * d));
+            iv.setPadding(0, 0, 0, (int) (10 * d));
             iv.setImageBitmap(pic);
-            root.addView(iv);
+            card.addView(iv);
         }
 
-        TextView bodyView = new TextView(this);
-        bodyView.setTextSize(14);
-        bodyView.setLineSpacing(0f, 1.15f);
+        TextView bodyView = com.m99.customwatchapp.ui.WatchUi.body(this, body != null ? body : "", 15);
+        bodyView.setTextColor(com.m99.customwatchapp.ui.WatchUi.color(this, R.color.gbw_text_primary));
+        bodyView.setLineSpacing((int)(2*d), 1.1f);
         bodyView.setTextIsSelectable(true);
-        bodyView.setTextColor(ContextCompat.getColor(this, R.color.gbw_text_primary));
-        bodyView.setText(body != null ? body : "");
-        root.addView(bodyView);
+        card.addView(bodyView);
+        root.addView(card);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
-        scroll.setBackgroundColor(ContextCompat.getColor(this, R.color.gbw_background));
+        scroll.setBackgroundColor(com.m99.customwatchapp.ui.WatchUi.color(this, R.color.gbw_background));
         scroll.addView(root);
         setContentView(scroll);
     }

@@ -1,8 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="gbw_background">#FF121212</color>
-    <color name="gbw_card_background">#FF1E1E1E</color>
-    <color name="gbw_text_primary">#FFFFFFFF</color>
-    <color name="gbw_text_secondary">#FFDDDDDD</color>
-    <color name="gbw_accent">#FF90CAF9</color>
+    <!-- Night Instrument (dark, OLED-first) -->
+    <color name="gbw_background">#0E1418</color>
+    <color name="gbw_card_background">#182225</color>
+    <color name="gbw_surface_alt">#1F2C30</color>
+    <color name="gbw_text_primary">#ECF4F4</color>
+    <color name="gbw_text_secondary">#A9B8B8</color>
+    <color name="gbw_accent">#33C6A6</color>
+    <color name="gbw_accent_muted">#1E6F61</color>
+    <color name="gbw_border">#2C3A3E</color>
+    <color name="gbw_danger">#D06A5A</color>
+    <color name="gbw_button_text">#ECF4F4</color>
+    <color name="gbw_button_text_on_accent">#0E1418</color>
 </resources>

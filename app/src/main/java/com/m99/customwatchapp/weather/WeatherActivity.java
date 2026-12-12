@@ -46,44 +46,45 @@ public class WeatherActivity extends AppCompatActivity {
     }
 
     private ScrollView buildUi() {
-        int pad = dp(14);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(pad, pad, pad, dp(24));
-        root.setBackgroundColor(ContextCompat.getColor(this, R.color.gbw_background));
+        LinearLayout root = com.m99.customwatchapp.ui.WatchUi.root(this);
 
-        root.addView(title("Weather"));
-        root.addView(normal("Last payload received from Gadgetbridge (set_weather). No fake data.", 12));
-        root.addView(space(dp(8)));
+        root.addView(com.m99.customwatchapp.ui.WatchUi.title(this, "Weather"));
+        TextView sub = com.m99.customwatchapp.ui.WatchUi.body(this, "Last payload from Gadgetbridge. No fake data.", 13);
+        sub.setPadding(0, dp(4), 0, 0);
+        root.addView(sub);
 
+        root.addView(section("Current"));
         LinearLayout weatherCard = card();
-        weatherSummaryView = bold("No weather data", 18);
+        weatherSummaryView = bold("No weather data", 24);
         weatherSummaryView.setGravity(Gravity.CENTER_HORIZONTAL);
-        weatherDetailsView = normal("", 13);
-        weatherDetailsView.setGravity(Gravity.START);
+        weatherSummaryView.setPadding(0, dp(4), 0, dp(6));
+        weatherDetailsView = normal("", 14);
+        weatherDetailsView.setLineSpacing(dp(2), 1f);
         weatherCard.addView(weatherSummaryView);
-        weatherCard.addView(space(dp(4)));
         weatherCard.addView(weatherDetailsView);
         root.addView(weatherCard);
 
-        root.addView(section("Raw payload"));
-        LinearLayout rawCard = card();
-        weatherRawView = normal("No weather data", 11);
-        weatherRawView.setTypeface(Typeface.MONOSPACE);
-        rawCard.addView(weatherRawView);
-        root.addView(rawCard);
-
-        root.addView(section("Time sync status"));
+        root.addView(section("Time sync"));
         LinearLayout tsCard = card();
-        tsCard.addView(normal("Shows last time_sync received and ack status. System clock is not set by this app.", 11));
-        timeSyncView = normal("No time_sync received yet", 12);
-        timeSyncView.setPadding(0, dp(6), 0, 0);
+        tsCard.addView(normal("Last time_sync received and ack status. System clock is not set by this app.", 12));
+        timeSyncView = normal("No time_sync received yet", 13);
+        timeSyncView.setPadding(0, dp(8), 0, 0);
+        timeSyncView.setLineSpacing(dp(2), 1f);
         tsCard.addView(timeSyncView);
         root.addView(tsCard);
 
+        root.addView(section("Raw payload"));
+        LinearLayout rawCard = card();
+        weatherRawView = normal("No weather data", 12);
+        weatherRawView.setTypeface(Typeface.MONOSPACE);
+        weatherRawView.setTextIsSelectable(true);
+        rawCard.addView(weatherRawView);
+        root.addView(rawCard);
+
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(ContextCompat.getColor(this, R.color.gbw_background));
+        scroll.setClipToPadding(false);
+        scroll.setBackgroundColor(com.m99.customwatchapp.ui.WatchUi.color(this, R.color.gbw_background));
         scroll.addView(root);
         return scroll;
     }
@@ -323,44 +324,18 @@ public class WeatherActivity extends AppCompatActivity {
         }
     }
 
-    private LinearLayout card() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
-        int p = dp(10);
-        l.setPadding(p, p, p, p);
-        l.setBackgroundColor(ContextCompat.getColor(this, R.color.gbw_card_background));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(8);
-        l.setLayoutParams(lp);
-        return l;
-    }
-
-    private TextView section(String s) {
-        TextView t = bold(s, 13);
-        t.setPadding(0, dp(8), 0, dp(4));
-        t.setTextColor(ContextCompat.getColor(this, R.color.gbw_accent));
-        return t;
-    }
-
-    private TextView title(String s) { return bold(s, 18); }
-
+    private LinearLayout card() { return com.m99.customwatchapp.ui.WatchUi.card(this); }
+    private TextView section(String s) { return com.m99.customwatchapp.ui.WatchUi.sectionTitle(this, s); }
+    private TextView title(String s) { return com.m99.customwatchapp.ui.WatchUi.title(this, s); }
     private TextView bold(String s, int size) {
         TextView t = new TextView(this);
         t.setText(s);
-        t.setTextSize(size);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setTextColor(ContextCompat.getColor(this, R.color.gbw_text_primary));
+        t.setTextSize(Math.max(16, size));
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setTextColor(com.m99.customwatchapp.ui.WatchUi.color(this, R.color.gbw_text_primary));
         return t;
     }
-
-    private TextView normal(String s, int size) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(size);
-        t.setTextColor(ContextCompat.getColor(this, R.color.gbw_text_secondary));
-        return t;
-    }
-
-    private Space space(int h) { Space s = new Space(this); s.setMinimumHeight(h); return s; }
-    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+    private TextView normal(String s, int size) { return com.m99.customwatchapp.ui.WatchUi.body(this, s, Math.max(12, size)); }
+    private Space space(int h) { return com.m99.customwatchapp.ui.WatchUi.space(this, Math.max(4, (int)(h / Math.max(1f, getResources().getDisplayMetrics().density)))); }
+    private int dp(int v) { return com.m99.customwatchapp.ui.WatchUi.dp(this, v); }
 }

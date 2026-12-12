@@ -43,41 +43,27 @@ public class CannedMessagesActivity extends AppCompatActivity {
     }
 
     private ScrollView buildUi() {
-        int pad = dp(14);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(pad, pad, pad, dp(24));
-        root.setBackgroundColor(ContextCompat.getColor(this, R.color.gbw_background));
+        LinearLayout root = com.m99.customwatchapp.ui.WatchUi.root(this);
 
-        TextView title = new TextView(this);
-        title.setText("Canned messages");
-        title.setTextSize(20);
-        title.setTypeface(null, Typeface.BOLD);
-        title.setTextColor(ContextCompat.getColor(this, R.color.gbw_text_primary));
-        root.addView(title);
-
-        TextView sub = new TextView(this);
-        sub.setText("Messages synced from Gadgetbridge (Bangle.js canned_responses_sync). Read-only.");
-        sub.setTextSize(12);
-        sub.setTextColor(ContextCompat.getColor(this, R.color.gbw_text_secondary));
-        sub.setPadding(0, dp(4), 0, dp(10));
+        root.addView(com.m99.customwatchapp.ui.WatchUi.title(this, "Canned messages"));
+        TextView sub = com.m99.customwatchapp.ui.WatchUi.body(this, "Synced from Gadgetbridge. Read-only.", 13);
+        sub.setPadding(0, dp(4), 0, 0);
         root.addView(sub);
 
-        statusView = new TextView(this);
-        statusView.setTextSize(12);
-        statusView.setTextColor(ContextCompat.getColor(this, R.color.gbw_text_secondary));
-        statusView.setPadding(dp(12), dp(10), dp(12), dp(10));
-        statusView.setBackgroundColor(ContextCompat.getColor(this, R.color.gbw_card_background));
-        root.addView(statusView);
+        LinearLayout statusCard = com.m99.customwatchapp.ui.WatchUi.card(this);
+        statusView = com.m99.customwatchapp.ui.WatchUi.body(this, "", 13);
+        statusView.setLineSpacing(dp(2), 1f);
+        statusCard.addView(statusView);
+        root.addView(statusCard);
 
         listContainer = new LinearLayout(this);
         listContainer.setOrientation(LinearLayout.VERTICAL);
-        listContainer.setPadding(0, dp(10), 0, 0);
         root.addView(listContainer);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(ContextCompat.getColor(this, R.color.gbw_background));
+        scroll.setClipToPadding(false);
+        scroll.setBackgroundColor(com.m99.customwatchapp.ui.WatchUi.color(this, R.color.gbw_background));
         scroll.addView(root);
         return scroll;
     }
@@ -123,36 +109,24 @@ public class CannedMessagesActivity extends AppCompatActivity {
     }
 
     private LinearLayout buildMessageCard(int index, String text, String disp) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackgroundColor(ContextCompat.getColor(this, R.color.gbw_card_background));
-        int p = dp(12);
-        card.setPadding(p, p, p, p);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(8);
-        card.setLayoutParams(lp);
+        LinearLayout card = com.m99.customwatchapp.ui.WatchUi.card(this);
 
-        TextView header = new TextView(this);
-        header.setText("Message " + index);
-        header.setTextSize(11);
-        header.setTextColor(ContextCompat.getColor(this, R.color.gbw_accent));
+        TextView header = com.m99.customwatchapp.ui.WatchUi.label(this, "MESSAGE " + index);
+        header.setTextColor(com.m99.customwatchapp.ui.WatchUi.color(this, R.color.gbw_accent));
         card.addView(header);
 
         TextView body = new TextView(this);
         body.setText((text != null && !text.trim().isEmpty()) ? text : "(empty)");
-        body.setTextSize(16);
-        body.setTypeface(null, Typeface.BOLD);
-        body.setTextColor(ContextCompat.getColor(this, R.color.gbw_text_primary));
-        body.setPadding(0, dp(4), 0, 0);
+        body.setTextSize(17);
+        body.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        body.setTextColor(com.m99.customwatchapp.ui.WatchUi.color(this, R.color.gbw_text_primary));
+        body.setPadding(0, dp(6), 0, 0);
+        body.setLineSpacing(dp(2), 1f);
         card.addView(body);
 
         if (disp != null && !disp.trim().isEmpty() && !disp.equals(text)) {
-            TextView dispView = new TextView(this);
-            dispView.setText("Display: " + disp);
-            dispView.setTextSize(12);
-            dispView.setTextColor(ContextCompat.getColor(this, R.color.gbw_text_secondary));
-            dispView.setPadding(0, dp(4), 0, 0);
+            TextView dispView = com.m99.customwatchapp.ui.WatchUi.body(this, "Display: " + disp, 13);
+            dispView.setPadding(0, dp(6), 0, 0);
             card.addView(dispView);
         }
 

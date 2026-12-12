@@ -1,9 +1,11 @@
 package com.m99.customwatchapp.calendar;
 
+import android.app.AlertDialog;
 import android.os.Bundle;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
@@ -150,7 +152,63 @@ public class CalendarListActivity extends AppCompatActivity {
             card.addView(desc);
         }
 
+        card.setOnClickListener(v -> showDetails(e));
+        card.setOnLongClickListener(v -> {
+            confirmDeleteLocal(e);
+            return true;
+        });
+
         return card;
+    }
+
+    private void showDetails(CalendarEventEntity e) {
+        if (e == null) return;
+        StringBuilder sb = new StringBuilder();
+        sb.append(formatMeta(e));
+        if (e.location != null && !e.location.trim().isEmpty()) sb.append("\n\nLocation:\n").append(e.location.trim());
+        if (e.description != null && !e.description.trim().isEmpty()) sb.append("\n\nDescription:\n").append(e.description.trim());
+        if (e.eventId != null && !e.eventId.trim().isEmpty()) sb.append("\n\nEvent ID: ").append(e.eventId.trim());
+        if (e.type != null && !e.type.trim().isEmpty()) sb.append("\nType: ").append(e.type.trim());
+        new AlertDialog.Builder(this)
+                .setTitle((e.title == null || e.title.trim().isEmpty()) ? "(untitled event)" : e.title.trim())
+                .setMessage(sb.toString())
+                .setPositiveButton("Close", null)
+                .setNeutralButton("Delete local", (d, w) -> confirmDeleteLocal(e))
+                .show();
+    }
+
+    private void confirmDeleteLocal(CalendarEventEntity e) {
+        if (e == null) return;
+        String label = (e.title == null || e.title.trim().isEmpty()) ? "this event" : e.title.trim();
+        new AlertDialog.Builder(this)
+                .setTitle("Delete local event?")
+                .setMessage("Remove " + label + " from watch storage only. Companion may resync it.")
+                .setPositiveButton("Delete", (d, w) -> deleteLocal(e))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void deleteLocal(CalendarEventEntity e) {
+        final String eventId = e != null ? e.eventId : null;
+        final String type = e != null ? e.type : null;
+        final long rowId = e != null ? e.id : -1L;
+        io.execute(() -> {
+            try {
+                if (eventId != null && !eventId.trim().isEmpty()) {
+                    WatchDatabase.getInstance(getApplicationContext()).watchDao().deleteCalendarEventRobust(eventId, type);
+                } else if (rowId > 0) {
+                    // No stable eventId: remove by reloading+best effort not available; ignore.
+                    LogStore.getInstance().add(LogStore.CAT_GENERAL, "Calendar local delete skipped: missing eventId rowId=" + rowId);
+                }
+                runOnUiThread(() -> {
+                    Toast.makeText(this, "Local calendar event removed", Toast.LENGTH_SHORT).show();
+                    reload();
+                });
+            } catch (Exception ex) {
+                LogStore.getInstance().add(LogStore.CAT_GENERAL, "Calendar local delete failed: " + ex.getMessage());
+                runOnUiThread(() -> Toast.makeText(this, "Delete failed", Toast.LENGTH_SHORT).show());
+            }
+        });
     }
 
     private String formatMeta(CalendarEventEntity e) {
@@ -158,7 +216,7 @@ public class CalendarListActivity extends AppCompatActivity {
         DateFormat df = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, Locale.getDefault());
         if (e.startTs != null && e.startTs > 0) {
             sb.append(df.format(new Date(e.startTs)));
-            if (e.endTs != null && e.endTs > 0) {
+            if (e.endTs != null && e.endTs > e.startTs) {
                 sb.append(" - ").append(df.format(new Date(e.endTs)));
             }
         } else {

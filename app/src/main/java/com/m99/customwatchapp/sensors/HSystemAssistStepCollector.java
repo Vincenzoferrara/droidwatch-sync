@@ -19,9 +19,12 @@ import java.util.Locale;
 /**
  * Real step/blood collector using vendor hsystemassist binder (independent of com.hsc.walk app).
  *
- * <p>Polls {@code ServiceManager.getService("hsystemassist")} and invokes
+ * <p>M99/H20-specific vendor path (non-native Android sensor): polls
+ * {@code ServiceManager.getService("hsystemassist")} and invokes
  * {@code getSetpCount()} (vendor typo) and read-only {@code getHsystemDataByType(6)} (blood)
  * via reflection/AIDL proxy. Emits only real numeric values; no fake data.
+ *
+ * <p>For other watch models, add a separate device support/collector class.
  */
 public class HSystemAssistStepCollector implements SensorCollector {
     private static final String TAG = "GBW/HSA-Steps";
@@ -30,8 +33,8 @@ public class HSystemAssistStepCollector implements SensorCollector {
     public static final int DEFAULT_INTERVAL_SEC = 60;
     public static final int MAX_INTERVAL_SEC = 86400; // up to once per day (except steps)
     private static final long MIN_EMIT_INTERVAL_MS = 30_000L;
-    private static final int HSYSTEM_BLOOD_TYPE = 6;
-    private static final int HSYSTEM_HEART_TYPE = 5;
+    private static final int HSYSTEM_BLOOD_TYPE = com.m99.customwatchapp.device.M99WatchSupport.HSYSTEM_BLOOD_TYPE;
+    private static final int HSYSTEM_HEART_TYPE = com.m99.customwatchapp.device.M99WatchSupport.HSYSTEM_HEART_TYPE;
     private static final long MIN_BLOOD_EMIT_INTERVAL_MS = 60_000L;
     private static final long MIN_HEART_EMIT_INTERVAL_MS = 60_000L;
 

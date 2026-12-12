@@ -19,9 +19,10 @@ import java.lang.reflect.Modifier;
 import java.util.Locale;
 
 /**
- * Best-effort probe for vendor/framework step sources identified in services.vdex analysis.
+ * Best-effort probe for vendor/framework step sources (M99/H20-focused).
  * Read-only/capability-safe: no root, no device modification, no fake data.
  *
+ * <p>Non-native step sources (vendor app/service paths), separated by device model.
  * Probes:
  * 1) Reflection on com.hsc.gsensor.StepControl and com.smart.cc.stepcounter.PEDOMETERALG
  * 2) hsystemassist binder (ServiceManager.getService)

@@ -26,35 +26,34 @@ public class AlarmClockChooserActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         ScrollView scroll = new ScrollView(this);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (16 * getResources().getDisplayMetrics().density);
-        root.setPadding(pad, pad, pad, pad);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        scroll.setBackgroundColor(com.m99.customwatchapp.ui.WatchUi.color(this, com.m99.customwatchapp.R.color.gbw_background));
+        LinearLayout root = com.m99.customwatchapp.ui.WatchUi.root(this);
 
         WatchForegroundService svc = WatchForegroundService.getInstance();
         String mode = svc != null ? svc.getAlarmSyncMode() : getSharedPreferences(WatchForegroundService.PREFS, MODE_PRIVATE)
                 .getString(WatchForegroundService.PREF_ALARM_SYNC_MODE, WatchForegroundService.ALARM_SYNC_MODE_INTENT);
 
-        TextView title = new TextView(this);
-        title.setText("Modalità sync sveglie");
-        title.setTextSize(18);
-        root.addView(title);
+        root.addView(com.m99.customwatchapp.ui.WatchUi.title(this, "Alarm sync mode"));
 
-        TextView sub = new TextView(this);
-        sub.setText("Scegli come applicare le sveglie ricevute da Gadgetbridge/Bangle.js.\n"
+        TextView sub = com.m99.customwatchapp.ui.WatchUi.body(this,
+                "Scegli come applicare le sveglie ricevute da Gadgetbridge/Bangle.js.\n"
                 + "Clock ContentProvider API = come GB (consigliato con BlackyHawky Clock).\n"
-                + "Intent AlarmClock = compatibilità, ma delete/update non affidabili.");
+                + "Intent AlarmClock = compatibilità, ma delete/update non affidabili.", 13);
         sub.setPadding(0, dp(6), 0, dp(10));
         root.addView(sub);
 
-        TextView modeView = new TextView(this);
-        modeView.setText("Modalità attuale: " + modeLabel(mode));
+        TextView modeView = com.m99.customwatchapp.ui.WatchUi.label(this, "Modalità attuale: " + modeLabel(mode));
+        modeView.setTextColor(com.m99.customwatchapp.ui.WatchUi.color(this, com.m99.customwatchapp.R.color.gbw_accent));
         modeView.setPadding(0, 0, 0, dp(10));
         root.addView(modeView);
 
-        Button providerBtn = new Button(this);
+        Button providerBtn = com.m99.customwatchapp.ui.WatchUi.primaryButton(this, "Usa Clock ContentProvider API");
         providerBtn.setAllCaps(false);
-        providerBtn.setText("Usa Clock ContentProvider API (BlackyHawky Clock)");
+        LinearLayout.LayoutParams full = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        full.topMargin = dp(4);
+        providerBtn.setLayoutParams(full);
         providerBtn.setOnClickListener(v -> {
             if (svc != null) {
                 svc.setAlarmSyncMode(WatchForegroundService.ALARM_SYNC_MODE_CLOCK_PROVIDER);
@@ -67,35 +66,32 @@ public class AlarmClockChooserActivity extends Activity {
         });
         root.addView(providerBtn);
 
-        TextView providerHint = new TextView(this);
-        providerHint.setText("Richiede app Clock compatibile con provider (com.best.deskclock(.debug/.nightly)). Nessun intent AlarmClock inviato in questa modalità.");
-        providerHint.setPadding(0, dp(4), 0, dp(14));
+        TextView providerHint = com.m99.customwatchapp.ui.WatchUi.body(this, "Richiede app Clock compatibile con provider (com.best.deskclock). Nessun intent AlarmClock inviato in questa modalità.", 12);
+        providerHint.setPadding(0, dp(6), 0, dp(14));
         root.addView(providerHint);
 
-        TextView intentTitle = new TextView(this);
-        intentTitle.setText("Modalità Intent AlarmClock (legacy)");
-        intentTitle.setTextSize(15);
-        root.addView(intentTitle);
+        root.addView(com.m99.customwatchapp.ui.WatchUi.sectionTitle(this, "Intent AlarmClock (legacy)"));
 
-        TextView intentHint = new TextView(this);
-        intentHint.setText("Seleziona l'app orologio target per gli intent SET_ALARM (usata solo in modalità intent).");
-        intentHint.setPadding(0, dp(4), 0, dp(8));
+        TextView intentHint = com.m99.customwatchapp.ui.WatchUi.body(this, "Seleziona l'app orologio target per gli intent SET_ALARM (usata solo in modalità intent).", 12);
+        intentHint.setPadding(0, dp(2), 0, dp(8));
         root.addView(intentHint);
 
         Intent q = new Intent(AlarmClock.ACTION_SET_ALARM);
         List<ResolveInfo> list = getPackageManager().queryIntentActivities(q, 0);
         if (list == null || list.isEmpty()) {
-            TextView empty = new TextView(this);
-            empty.setText("Nessuna app orologio trovata per intent AlarmClock.");
+            TextView empty = com.m99.customwatchapp.ui.WatchUi.body(this, "Nessuna app orologio trovata per intent AlarmClock.", 14);
             root.addView(empty);
         } else {
             for (ResolveInfo ri : list) {
                 if (ri == null || ri.activityInfo == null) continue;
                 final ComponentName cn = new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name);
                 CharSequence label = ri.loadLabel(getPackageManager());
-                Button b = new Button(this);
-                b.setText((label != null ? label : cn.getPackageName()) + "\n" + cn.flattenToShortString());
+                Button b = com.m99.customwatchapp.ui.WatchUi.secondaryButton(this, (label != null ? label : cn.getPackageName()) + "\n" + cn.flattenToShortString());
                 b.setAllCaps(false);
+                b.setTextSize(13);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                lp.topMargin = dp(8);
+                b.setLayoutParams(lp);
                 b.setOnClickListener(v -> {
                     if (svc != null) {
                         svc.setPreferredAlarmClockComponent(cn.flattenToString());
@@ -114,9 +110,12 @@ public class AlarmClockChooserActivity extends Activity {
             }
         }
 
-        Button auto = new Button(this);
-        auto.setText("Intent mode: Auto (preferisci Clock debug)");
+        Button auto = com.m99.customwatchapp.ui.WatchUi.secondaryButton(this, "Intent mode: Auto (preferisci Clock debug)");
         auto.setAllCaps(false);
+        auto.setTextSize(13);
+        LinearLayout.LayoutParams full2 = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        full2.topMargin = dp(10);
+        auto.setLayoutParams(full2);
         auto.setOnClickListener(v -> {
             if (svc != null) {
                 svc.setPreferredAlarmClockComponent("auto");

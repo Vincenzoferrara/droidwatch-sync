@@ -5,6 +5,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.View;
 import android.view.KeyEvent;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -53,80 +54,80 @@ public class MusicActivity extends AppCompatActivity {
     @Override protected void onPause() { super.onPause(); handler.removeCallbacks(refreshRunnable); }
 
     private ScrollView buildUi() {
-        int pad = dp(14);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(pad, pad, pad, dp(24));
-        root.setBackgroundColor(ContextCompat.getColor(this, R.color.gbw_background));
+        LinearLayout root = com.m99.customwatchapp.ui.WatchUi.root(this);
 
-        root.addView(title("Music"));
-        statusView = normal("No music info received yet", 12);
+        root.addView(com.m99.customwatchapp.ui.WatchUi.title(this, "Music"));
+        statusView = com.m99.customwatchapp.ui.WatchUi.body(this, "No music info received yet", 13);
         statusView.setGravity(Gravity.CENTER_HORIZONTAL);
+        statusView.setPadding(0, dp(4), 0, 0);
         root.addView(statusView);
-        root.addView(space(dp(8)));
 
         LinearLayout infoCard = card();
-        infoCard.addView(sectionLabel("Track"));
-        trackView = bold("--", 20);
+        infoCard.addView(sectionLabel("TRACK"));
+        trackView = bold("--", 24);
         trackView.setGravity(Gravity.CENTER_HORIZONTAL);
+        trackView.setPadding(0, dp(4), 0, 0);
         infoCard.addView(trackView);
-        infoCard.addView(space(dp(6)));
-        infoCard.addView(sectionLabel("Artist"));
-        artistView = normal("--", 15);
+        infoCard.addView(space(dp(10)));
+        infoCard.addView(sectionLabel("ARTIST"));
+        artistView = normal("--", 16);
         artistView.setGravity(Gravity.CENTER_HORIZONTAL);
         infoCard.addView(artistView);
-        infoCard.addView(space(dp(6)));
-        infoCard.addView(sectionLabel("Album"));
+        infoCard.addView(space(dp(8)));
+        infoCard.addView(sectionLabel("ALBUM"));
         albumView = normal("--", 14);
         albumView.setGravity(Gravity.CENTER_HORIZONTAL);
         infoCard.addView(albumView);
-        infoCard.addView(space(dp(8)));
-        stateView = normal("State: --", 13);
+        infoCard.addView(space(dp(10)));
+        stateView = normal("State: --", 14);
         stateView.setGravity(Gravity.CENTER_HORIZONTAL);
+        stateView.setTextColor(com.m99.customwatchapp.ui.WatchUi.color(this, R.color.gbw_accent));
         infoCard.addView(stateView);
-        metaView = normal("", 11);
+        metaView = normal("", 12);
         metaView.setGravity(Gravity.CENTER_HORIZONTAL);
+        metaView.setPadding(0, dp(4), 0, 0);
         infoCard.addView(metaView);
         root.addView(infoCard);
 
         root.addView(section("Controls"));
         LinearLayout controls = card();
 
+        Button playPauseBtn = com.m99.customwatchapp.ui.WatchUi.primaryButton(this, "Play / Pause");
+        playPauseBtn.setOnClickListener(v -> sendCmd("playpause"));
+        controls.addView(playPauseBtn, fullWidthBtnLp(0));
+
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.setGravity(Gravity.CENTER);
+        row1.setPadding(0, dp(8), 0, 0);
         Button prevBtn = controlBtn("Prev");
         prevBtn.setOnClickListener(v -> sendCmd("previous"));
-        Button playPauseBtn = controlBtn("Play/Pause");
-        playPauseBtn.setOnClickListener(v -> sendCmd("playpause"));
         Button nextBtn = controlBtn("Next");
         nextBtn.setOnClickListener(v -> sendCmd("next"));
         addWeighted(row1, prevBtn);
-        addWeighted(row1, playPauseBtn);
         addWeighted(row1, nextBtn);
         controls.addView(row1);
 
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.setGravity(Gravity.CENTER);
-        row2.setPadding(0, dp(6), 0, 0);
-        Button volDownBtn = controlBtn("Vol-");
+        row2.setPadding(0, dp(8), 0, 0);
+        Button volDownBtn = controlBtn("Vol −");
         volDownBtn.setOnClickListener(v -> sendCmd("volumedown"));
-        Button volUpBtn = controlBtn("Vol+");
+        Button volUpBtn = controlBtn("Vol +");
         volUpBtn.setOnClickListener(v -> sendCmd("volumeup"));
         addWeighted(row2, volDownBtn);
         addWeighted(row2, volUpBtn);
         controls.addView(row2);
 
-        TextView hint = normal("Commands are sent to phone over BLE. No fake playback data.", 11);
+        TextView hint = normal("Commands are sent to phone over BLE. No fake playback data.", 12);
         hint.setGravity(Gravity.CENTER_HORIZONTAL);
-        hint.setPadding(0, dp(8), 0, 0);
+        hint.setPadding(0, dp(10), 0, 0);
         controls.addView(hint);
         root.addView(controls);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(ContextCompat.getColor(this, R.color.gbw_background));
+        scroll.setClipToPadding(false);
+        scroll.setBackgroundColor(com.m99.customwatchapp.ui.WatchUi.color(this, R.color.gbw_background));
         scroll.addView(root);
         return scroll;
     }
@@ -288,65 +289,39 @@ public class MusicActivity extends AppCompatActivity {
 
     private void addWeighted(LinearLayout row, Button b) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        lp.setMarginEnd(dp(4));
+        lp.setMarginEnd(dp(8));
+        lp.height = dp(48);
+        if (row.getChildCount() > 0) {
+            // last item gets no end margin; handled by caller layout simplicity
+        }
         row.addView(b, lp);
+        // remove end margin on last child
+        if (row.getChildCount() > 0) {
+            View last = row.getChildAt(row.getChildCount() - 1);
+            LinearLayout.LayoutParams llp = (LinearLayout.LayoutParams) last.getLayoutParams();
+            llp.setMarginEnd(0);
+            last.setLayoutParams(llp);
+            if (row.getChildCount() > 1) {
+                View prev = row.getChildAt(row.getChildCount() - 2);
+                LinearLayout.LayoutParams plp = (LinearLayout.LayoutParams) prev.getLayoutParams();
+                plp.setMarginEnd(dp(8));
+                prev.setLayoutParams(plp);
+            }
+        }
     }
 
-    private LinearLayout card() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
-        int p = dp(10);
-        l.setPadding(p, p, p, p);
-        l.setBackgroundColor(ContextCompat.getColor(this, R.color.gbw_card_background));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(8);
-        l.setLayoutParams(lp);
-        return l;
-    }
-
-    private TextView section(String s) {
-        TextView t = bold(s, 13);
-        t.setPadding(0, dp(8), 0, dp(4));
-        t.setTextColor(ContextCompat.getColor(this, R.color.gbw_accent));
-        return t;
-    }
-
-    private TextView sectionLabel(String s) {
-        TextView t = normal(s, 11);
-        t.setGravity(Gravity.CENTER_HORIZONTAL);
-        t.setTextColor(ContextCompat.getColor(this, R.color.gbw_text_secondary));
-        return t;
-    }
-
-    private TextView title(String s) { return bold(s, 18); }
-
+    private LinearLayout card() { return com.m99.customwatchapp.ui.WatchUi.card(this); }
+    private TextView section(String s) { return com.m99.customwatchapp.ui.WatchUi.sectionTitle(this, s); }
+    private TextView sectionLabel(String s) { return com.m99.customwatchapp.ui.WatchUi.metricLabel(this, s); }
+    private TextView title(String s) { return com.m99.customwatchapp.ui.WatchUi.title(this, s); }
     private TextView bold(String s, int size) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(size);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setTextColor(ContextCompat.getColor(this, R.color.gbw_text_primary));
-        return t;
+        TextView t = new TextView(this); t.setText(s); t.setTextSize(Math.max(16, size));
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setTextColor(com.m99.customwatchapp.ui.WatchUi.color(this, R.color.gbw_text_primary)); return t;
     }
-
-    private TextView normal(String s, int size) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(size);
-        t.setTextColor(ContextCompat.getColor(this, R.color.gbw_text_secondary));
-        return t;
-    }
-
-    private Button controlBtn(String s) {
-        Button b = new Button(this);
-        b.setText(s);
-        b.setTextSize(12);
-        b.setMinHeight(0);
-        b.setMinimumHeight(0);
-        b.setPadding(dp(8), dp(8), dp(8), dp(8));
-        return b;
-    }
-
-    private Space space(int h) { Space s = new Space(this); s.setMinimumHeight(h); return s; }
-    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+    private TextView normal(String s, int size) { return com.m99.customwatchapp.ui.WatchUi.body(this, s, Math.max(12, size)); }
+    private Button controlBtn(String s) { return com.m99.customwatchapp.ui.WatchUi.smallButton(this, s); }
+    private Space space(int h) { return com.m99.customwatchapp.ui.WatchUi.space(this, Math.max(4, (int)(h / Math.max(1f, getResources().getDisplayMetrics().density)))); }
+    private LinearLayout.LayoutParams fullWidthBtnLp(int topDp) { return com.m99.customwatchapp.ui.WatchUi.fullWidthLp(this, topDp); }
+    private int dp(int v) { return com.m99.customwatchapp.ui.WatchUi.dp(this, v); }
 }

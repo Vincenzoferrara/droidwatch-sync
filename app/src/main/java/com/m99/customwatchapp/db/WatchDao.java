@@ -172,11 +172,17 @@ public interface WatchDao {
     @Query("SELECT * FROM calendar_events WHERE eventId = :eventId AND ((:type IS NULL AND type IS NULL) OR type = :type) LIMIT 1")
     CalendarEventEntity getCalendarEventByEventIdAndType(String eventId, String type);
 
+    @Query("SELECT * FROM calendar_events WHERE eventId = :eventId ORDER BY updatedTs DESC, id DESC LIMIT 1")
+    CalendarEventEntity getCalendarEventByEventIdAnyType(String eventId);
+
     @Query("SELECT * FROM calendar_events ORDER BY CASE WHEN startTs IS NULL THEN 1 ELSE 0 END, startTs ASC, updatedTs DESC, id DESC")
     List<CalendarEventEntity> getAllCalendarEvents();
 
     @Query("DELETE FROM calendar_events WHERE eventId = :eventId AND ((:type IS NULL AND type IS NULL) OR type = :type)")
     void deleteCalendarEventByEventIdAndType(String eventId, String type);
+
+    @Query("DELETE FROM calendar_events WHERE eventId = :eventId")
+    int deleteCalendarEventsByEventId(String eventId);
 
     @Query("DELETE FROM calendar_events")
     void deleteAllCalendarEvents();
@@ -185,14 +191,41 @@ public interface WatchDao {
     default void upsertCalendarEventByEventId(CalendarEventEntity event) {
         if (event == null) return;
         if (event.eventId != null && !event.eventId.trim().isEmpty()) {
-            CalendarEventEntity existing = getCalendarEventByEventIdAndType(event.eventId, event.type);
+            CalendarEventEntity existing = null;
+            if (event.type == null || event.type.trim().isEmpty()) {
+                existing = getCalendarEventByEventIdAnyType(event.eventId);
+            } else {
+                existing = getCalendarEventByEventIdAndType(event.eventId, event.type);
+                if (existing == null) existing = getCalendarEventByEventIdAnyType(event.eventId);
+            }
             if (existing != null) {
                 event.id = existing.id;
+                // Preserve existing type when incoming type is missing, to avoid duplicate rows.
+                if ((event.type == null || event.type.trim().isEmpty()) && existing.type != null) {
+                    event.type = existing.type;
+                }
                 updateCalendarEvent(event);
                 return;
             }
         }
         insertCalendarEvent(event);
+    }
+
+    @Transaction
+    default int deleteCalendarEventRobust(String eventId, String type) {
+        if (eventId == null || eventId.trim().isEmpty()) return 0;
+        if (type == null || type.trim().isEmpty()) {
+            return deleteCalendarEventsByEventId(eventId);
+        }
+        // Delete exact type match first; if none (payload type mismatch/missing in old rows), fall back to id.
+        deleteCalendarEventByEventIdAndType(eventId, type);
+        CalendarEventEntity still = getCalendarEventByEventIdAnyType(eventId);
+        if (still != null && (still.type == null || still.type.trim().isEmpty() || type.equals(still.type))) {
+            // Should not happen, but keep robust.
+            return deleteCalendarEventsByEventId(eventId);
+        }
+        // If an exact-type row was deleted, we can't know count from void query; report best-effort.
+        return still == null ? 1 : 0;
     }
 
     // --- Loyalty cards (synced from companion) ---
@@ -219,6 +252,32 @@ public interface WatchDao {
         if (cards == null) return;
         for (LoyaltyCardEntity card : cards) {
             if (card != null) insertLoyaltyCard(card);
+        }
+    }
+
+    // --- Contacts (synced from Gadgetbridge / DroidWatch Sync protocol) ---
+
+    @Insert
+    long insertContact(ContactEntity contact);
+
+    @Query("SELECT * FROM contacts ORDER BY CASE WHEN name IS NULL OR name = '' THEN 1 ELSE 0 END, name COLLATE NOCASE ASC, id ASC")
+    List<ContactEntity> getAllContacts();
+
+    @Query("SELECT * FROM contacts WHERE id = :id LIMIT 1")
+    ContactEntity getContactById(long id);
+
+    @Query("DELETE FROM contacts")
+    void deleteAllContacts();
+
+    /**
+     * Contacts are sent as a full set by Gadgetbridge (replace semantics).
+     */
+    @Transaction
+    default void replaceAllContacts(List<ContactEntity> contacts) {
+        deleteAllContacts();
+        if (contacts == null) return;
+        for (ContactEntity c : contacts) {
+            if (c != null) insertContact(c);
         }
     }
 }

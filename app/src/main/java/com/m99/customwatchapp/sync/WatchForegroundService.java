@@ -29,6 +29,7 @@ import com.m99.customwatchapp.ble.NusGattServer;
 import com.m99.customwatchapp.db.ActivitySessionEntity;
 import com.m99.customwatchapp.db.AlarmEntity;
 import com.m99.customwatchapp.db.CalendarEventEntity;
+import com.m99.customwatchapp.db.ContactEntity;
 import com.m99.customwatchapp.db.LoyaltyCardEntity;
 import com.m99.customwatchapp.db.ReminderEntity;
 import com.m99.customwatchapp.db.SampleEntity;
@@ -190,7 +191,7 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
         INSTANCE = this;
         LogStore.getInstance().init(this);
         createNotificationChannel();
-        startForeground(NOTIF_ID, buildNotification("Bangle.js Android Watch running"));
+        startForeground(NOTIF_ID, buildNotification("droidwatch-sync running"));
 
         try {
             EmojiCompat.init(new BundledEmojiCompatConfig(this));
@@ -210,10 +211,19 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
         sensorRegistry = new SensorRegistry();
         sensorRegistry.register(batteryCollector);
         sensorRegistry.register(sensorManagerCollector);
-        hSystemAssistStepCollector = new HSystemAssistStepCollector(this, this);
-        sensorRegistry.register(hSystemAssistStepCollector);
-        rawBloodOxygenCollector = new RawBloodOxygenCollector(this, this);
-        sensorRegistry.register(rawBloodOxygenCollector);
+        // Non-native/vendor integrations are device-specific (e.g. M99/H20 steps via hsystemassist app/service).
+        if (com.m99.customwatchapp.device.M99WatchSupport.supportsVendorHsystemAssistSteps()) {
+            hSystemAssistStepCollector = new HSystemAssistStepCollector(this, this);
+            sensorRegistry.register(hSystemAssistStepCollector);
+        } else {
+            log(LogStore.CAT_STEPS, "M99/H20 vendor step collector skipped for this device");
+        }
+        if (com.m99.customwatchapp.device.M99WatchSupport.supportsVendorRawSpo2SysfsProbe()) {
+            rawBloodOxygenCollector = new RawBloodOxygenCollector(this, this);
+            sensorRegistry.register(rawBloodOxygenCollector);
+        } else {
+            log(LogStore.CAT_SENSOR, "M99/H20 raw SpO2 sysfs probe skipped for this device");
+        }
         sensorRegistry.register(sleepCollector);
         sensorRegistry.register(activityCollector);
 
@@ -731,32 +741,37 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
         int deleted = 0;
         try {
             String action = payload != null ? optStringOrNull(payload, "action") : null;
+            String msgType = payload != null ? optStringOrNull(payload, "t") : null;
             JSONObject eventObj = payload != null ? payload.optJSONObject("event") : null;
-            String eventId = payload != null ? optStringOrNull(payload, "id") : null;
-            if (eventId == null) eventId = payload != null ? optStringOrNull(payload, "event_id") : null;
-            String type = payload != null ? optStringOrNull(payload, "type") : null;
+            String eventId = optIdString(payload, "id", "event_id");
+            String type = normalizeCalendarType(payload != null ? optStringOrNull(payload, "type") : null);
 
             if (eventObj != null) {
-                if (eventId == null) eventId = optStringOrNull(eventObj, "id");
-                if (eventId == null) eventId = optStringOrNull(eventObj, "event_id");
-                if (type == null) type = optStringOrNull(eventObj, "type");
+                if (eventId == null) eventId = optIdString(eventObj, "id", "event_id");
+                if (type == null) type = normalizeCalendarType(optStringOrNull(eventObj, "type"));
             }
 
-            if ("delete".equalsIgnoreCase(action) || "remove".equalsIgnoreCase(action)) {
+            boolean isDelete = "delete".equalsIgnoreCase(action) || "remove".equalsIgnoreCase(action)
+                    || "calendar-".equalsIgnoreCase(msgType);
+            if (isDelete) {
                 if (eventId != null && !eventId.trim().isEmpty()) {
-                    db.watchDao().deleteCalendarEventByEventIdAndType(eventId, type);
-                    deleted = 1;
-                    log(LogStore.CAT_GENERAL, "calendar_sync delete eventId=" + eventId + " type=" + type);
+                    deleted = db.watchDao().deleteCalendarEventRobust(eventId, type);
+                    if (deleted <= 0) {
+                        // Best-effort feedback: robust method may not know count for typed delete.
+                        deleted = db.watchDao().getCalendarEventByEventIdAnyType(eventId) == null ? 1 : 0;
+                    }
+                    log(LogStore.CAT_GENERAL, "calendar_sync delete eventId=" + eventId + " type=" + type + " deleted=" + deleted);
                 } else {
-                    log(LogStore.CAT_GENERAL, "calendar_sync delete missing event id");
+                    log(LogStore.CAT_GENERAL, "calendar_sync delete missing event id payload=" + safeJsonKeys(payload));
                 }
                 return ProtocolHandler.ProtocolResult.ok(new JSONObject().put("deleted", deleted));
             }
 
             // Default/add/upsert: persist event if present
-            if (eventObj == null) {
+            if (eventObj == null && payload != null) {
                 // Some implementations may send event fields at top-level
-                if (payload != null && (payload.has("title") || payload.has("start") || payload.has("startTs") || eventId != null)) {
+                if (payload.has("title") || payload.has("summary") || payload.has("start") || payload.has("startTs")
+                        || payload.has("timestamp") || payload.has("begin") || eventId != null) {
                     eventObj = payload;
                 }
             }
@@ -768,22 +783,70 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
                 if (e.title == null) e.title = optStringOrNull(eventObj, "summary");
                 e.description = optStringOrNull(eventObj, "description");
                 e.location = optStringOrNull(eventObj, "location");
-                e.startTs = optLongObj(eventObj, "startTs", "start", "begin", "timestamp");
-                e.endTs = optLongObj(eventObj, "endTs", "end", "finish");
+                if (e.location == null) e.location = optStringOrNull(eventObj, "calName");
+                e.startTs = normalizeEventTs(optLongObj(eventObj, "startTs", "start", "begin", "timestamp", "ts", "t"));
+                e.endTs = normalizeEventTs(optLongObj(eventObj, "endTs", "end", "finish", "end_timestamp"));
+                Long durationSec = optLongObj(eventObj, "durationInSeconds", "duration_seconds", "durationSec");
+                if (e.endTs == null && e.startTs != null && durationSec != null && durationSec > 0) {
+                    e.endTs = e.startTs + (durationSec * 1000L);
+                }
                 if (eventObj.has("allDay") && !eventObj.isNull("allDay")) e.allDay = eventObj.optBoolean("allDay");
+                if (e.allDay == null && eventObj.has("allday") && !eventObj.isNull("allday")) e.allDay = eventObj.optBoolean("allday");
                 e.rawJson = eventObj.toString();
                 e.updatedTs = System.currentTimeMillis();
                 db.watchDao().upsertCalendarEventByEventId(e);
                 stored = 1;
-                log(LogStore.CAT_GENERAL, "calendar_sync stored eventId=" + e.eventId + " title=" + e.title);
+                log(LogStore.CAT_GENERAL, "calendar_sync stored eventId=" + e.eventId + " type=" + e.type + " title=" + e.title);
             } else {
-                log(LogStore.CAT_GENERAL, "calendar_sync received: no event payload");
+                log(LogStore.CAT_GENERAL, "calendar_sync received: no event payload keys=" + safeJsonKeys(payload));
             }
             return ProtocolHandler.ProtocolResult.ok(new JSONObject().put("stored", stored).put("deleted", deleted));
         } catch (Exception e) {
             Log.w(TAG, "calendar_sync failed", e);
             log(LogStore.CAT_GENERAL, "calendar_sync failed: " + e.getMessage());
             return ProtocolHandler.ProtocolResult.error("calendar_sync_failed", e.getMessage());
+        }
+    }
+
+    private static String optIdString(JSONObject obj, String... keys) {
+        if (obj == null || keys == null) return null;
+        for (String k : keys) {
+            if (k == null || !obj.has(k) || obj.isNull(k)) continue;
+            Object v = obj.opt(k);
+            if (v == null) continue;
+            String s = String.valueOf(v).trim();
+            if (!s.isEmpty() && !"null".equalsIgnoreCase(s)) return s;
+        }
+        return null;
+    }
+
+    private static String normalizeCalendarType(String type) {
+        if (type == null) return null;
+        String t = type.trim();
+        return t.isEmpty() ? null : t;
+    }
+
+    private static Long normalizeEventTs(Long ts) {
+        if (ts == null || ts <= 0) return ts;
+        // Bangle/Gadgetbridge calendar timestamps are often seconds; local DB/UI expect epoch millis.
+        if (ts < 100_000_000_000L) return ts * 1000L;
+        return ts;
+    }
+
+    private static String safeJsonKeys(JSONObject obj) {
+        if (obj == null) return "null";
+        try {
+            StringBuilder sb = new StringBuilder();
+            java.util.Iterator<String> it = obj.keys();
+            int n = 0;
+            while (it.hasNext() && n < 12) {
+                if (sb.length() > 0) sb.append(',');
+                sb.append(it.next());
+                n++;
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "?";
         }
     }
 
@@ -1260,7 +1323,7 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
 
     private JSONObject buildCapsJson() throws Exception {
         JSONObject caps = sensorRegistry != null
-                ? sensorRegistry.buildCapsPayload("Bangle.js Android Watch", "H20/M99", BuildConfig.VERSION_NAME)
+                ? sensorRegistry.buildCapsPayload("droidwatch-sync", "H20/M99", BuildConfig.VERSION_NAME)
                 : new JSONObject();
         caps.put("version_code", BuildConfig.VERSION_CODE);
         caps.put("protocol_version", Envelope.VERSION);
@@ -1374,6 +1437,120 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
             return true;
         } catch (Exception e) {
             log(LogStore.CAT_GENERAL, "Bangle call cmd send failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Best-effort request to route active call audio on the phone.
+     * NOTE: the actual call is on the phone SIM; real routing is controlled by the phone.
+     * "watch"/"bluetooth" only works if the watch is connected to the phone as a BT HFP
+     * handsfree device ("Telefonate"/Headset). We NEVER open Bluetooth settings automatically.
+     */
+    public boolean sendBangleCallAudio(String source) {
+        try {
+            if (bangleJsCompat == null) {
+                log(LogStore.CAT_GENERAL, "Bangle call audio ERROR: bangleJsCompat not ready (cannot send to phone)");
+                return false;
+            }
+            String normalized = source == null ? "phone" : source.trim().toLowerCase(java.util.Locale.US);
+            if (normalized.isEmpty()) normalized = "phone";
+
+            if (!isBangleBridgeConnected()) {
+                log(LogStore.CAT_GENERAL, "Bangle call audio ERROR: watch not connected to phone/GB, cannot route source=" + normalized);
+                return false;
+            }
+
+            boolean ok = bangleJsCompat.sendCallAudio(normalized);
+            if (!ok) {
+                log(LogStore.CAT_GENERAL, "Bangle call audio ERROR: send failed source=" + normalized + " (bridge connected but send returned false)");
+                return false;
+            }
+
+            if ("watch".equals(normalized) || "bluetooth".equals(normalized) || "bt".equals(normalized)) {
+                log(LogStore.CAT_GENERAL, "Bangle call audio sent source=" + normalized
+                        + " (BEST-EFFORT: requires watch paired as BT HFP/Telefonate on phone; real routing is on phone; no BT settings opened)");
+            } else {
+                log(LogStore.CAT_GENERAL, "Bangle call audio sent source=" + normalized
+                        + " (best-effort; real routing is on phone)");
+            }
+            return true;
+        } catch (Exception e) {
+            log(LogStore.CAT_GENERAL, "Bangle call audio ERROR: send exception source=" + source + ": " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** Request real/current call audio route + mute state from phone/GB. */
+    public boolean requestBangleCallAudioState() {
+        try {
+            if (bangleJsCompat == null || !isBangleBridgeConnected()) return false;
+            JSONObject o = new JSONObject();
+            o.put("t", "call");
+            o.put("n", "AUDIOSTATE");
+            boolean ok = bangleJsCompat.sendJson(o);
+            log(LogStore.CAT_GENERAL, "Bangle call audiostate request " + (ok ? "sent" : "failed"));
+            return ok;
+        } catch (Exception e) {
+            log(LogStore.CAT_GENERAL, "Bangle call audiostate request failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** Best-effort mute toggle request to phone/GB (real mute is on phone call stack). */
+    public boolean sendBangleCallMute(Boolean muteOn, boolean toggle) {
+        try {
+            if (bangleJsCompat == null || !isBangleBridgeConnected()) return false;
+            JSONObject o = new JSONObject();
+            o.put("t", "call");
+            o.put("n", "MUTE");
+            if (toggle || muteOn == null) o.put("mode", "toggle");
+            else o.put("on", muteOn.booleanValue());
+            boolean ok = bangleJsCompat.sendJson(o);
+            log(LogStore.CAT_GENERAL, "Bangle call mute request sent toggle=" + toggle + " on=" + muteOn + " ok=" + ok);
+            return ok;
+        } catch (Exception e) {
+            log(LogStore.CAT_GENERAL, "Bangle call mute request failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Ask the paired phone (Gadgetbridge/Bangle protocol) to place a call using the phone's SIM.
+     * The watch must NOT dial locally.
+     */
+    public boolean isBangleBridgeConnected() {
+        return nusGattServer != null && nusGattServer.isConnected();
+    }
+
+    public boolean sendBangleCallStart(String number) {
+        try {
+            if (bangleJsCompat == null) {
+                log(LogStore.CAT_GENERAL, "Bangle call start failed: bangleJsCompat not ready");
+                return false;
+            }
+            String normalized = number == null ? "" : number.trim();
+            if (normalized.isEmpty()) {
+                log(LogStore.CAT_GENERAL, "Bangle call start ignored: empty number");
+                return false;
+            }
+            boolean ok = bangleJsCompat.sendCallStart(normalized);
+            log(LogStore.CAT_GENERAL, "Bangle call start " + (ok ? "sent" : "send failed") + " number=" + normalized);
+            if (ok) {
+                try {
+                    JSONObject payload = new JSONObject();
+                    payload.put("id", 900001);
+                    payload.put("app_name", "Phone");
+                    payload.put("title", "Chiamata al telefono: " + normalized);
+                    payload.put("body", "Richiesta inviata al telefono");
+                    payload.put("ts", System.currentTimeMillis());
+                    NotificationHelper.showFromPayload(this, payload);
+                    com.m99.customwatchapp.call.CallUiActivity.show(this, normalized, normalized, "Avvio chiamata sul telefono...");
+                } catch (Exception ignored) { }
+            }
+            return ok;
+        } catch (Exception e) {
+            log(LogStore.CAT_GENERAL, "Bangle call start send failed: " + e.getMessage());
             return false;
         }
     }
@@ -1897,7 +2074,7 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
 
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "Bangle.js Android Watch", NotificationManager.IMPORTANCE_LOW);
+            NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "droidwatch-sync", NotificationManager.IMPORTANCE_LOW);
             channel.setDescription("BLE sync and sensor collection");
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) nm.createNotificationChannel(channel);
@@ -1976,19 +2153,48 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
 
         @Override
         public void onBangleCall(JSONObject bangleMsg) throws Exception {
-            // Map to notification + local state; no fake call actions.
+            // Map to local notification/state; no fake call actions.
             String cmd = bangleMsg.optString("cmd", "");
             String name = bangleMsg.optString("name", "");
             String number = bangleMsg.optString("number", "");
             log(LogStore.CAT_GENERAL, "Bangle call cmd=" + cmd + " name=" + name + " number=" + number);
-            if ("incoming".equalsIgnoreCase(cmd) || "start".equalsIgnoreCase(cmd)) {
+            String c = cmd == null ? "" : cmd.trim().toLowerCase(java.util.Locale.US);
+            if ("audiostate".equals(c)) {
+                String source = bangleMsg.optString("source", "unknown");
+                boolean muted = bangleMsg.optBoolean("muted", false);
+                String reason = bangleMsg.optString("reason", "");
+                log(LogStore.CAT_GENERAL, "Bangle call audiostate source=" + source + " muted=" + muted + " reason=" + reason);
+                try {
+                    com.m99.customwatchapp.call.CallUiActivity.updateAudioState(WatchForegroundService.this, source, muted, reason);
+                } catch (Exception e) {
+                    log(LogStore.CAT_GENERAL, "CallUiActivity.updateAudioState failed: " + e.getMessage());
+                }
+                return;
+            }
+            if ("incoming".equals(c) || "outgoing".equals(c) || "start".equals(c) || "accept".equals(c)) {
                 JSONObject payload = new JSONObject();
-                payload.put("id", 900000 + (int) (System.currentTimeMillis() % 10000));
+                payload.put("id", 900001);
                 payload.put("app_name", "Phone");
-                payload.put("title", name != null && !name.isEmpty() ? name : "Incoming call");
+                String who = (name != null && !name.trim().isEmpty()) ? name : ((number != null && !number.trim().isEmpty()) ? number : "Chiamata");
+                String title;
+                String stateLabel;
+                if ("incoming".equals(c)) { title = "Chiamata in arrivo: " + who; stateLabel = "Chiamata in arrivo…"; }
+                else if ("outgoing".equals(c)) { title = "Chiamata in uscita: " + who; stateLabel = "Composizione in corso…"; }
+                else if ("start".equals(c) || "accept".equals(c)) { title = "Chiamata in corso: " + who; stateLabel = "Chiamata in corso"; }
+                else { title = "Chiamata: " + who; stateLabel = "Chiamata"; }
+                payload.put("title", title);
                 payload.put("body", number != null ? number : "");
                 payload.put("ts", System.currentTimeMillis());
                 NotificationHelper.showFromPayload(WatchForegroundService.this, payload);
+                try {
+                    com.m99.customwatchapp.call.CallUiActivity.show(WatchForegroundService.this, who, number != null ? number : "", stateLabel, c);
+                } catch (Exception ignored) { }
+            } else if ("end".equals(c) || "reject".equals(c) || "missed".equals(c) || "undefined".equals(c)) {
+                try {
+                    android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                    if (nm != null) nm.cancel(900001);
+                } catch (Exception ignored) { }
+                try { com.m99.customwatchapp.call.CallUiActivity.dismiss(WatchForegroundService.this); } catch (Exception ignored) { }
             }
         }
 
@@ -2043,42 +2249,49 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
 
         @Override
         public void onBangleCalendarAdd(JSONObject bangleMsg) throws Exception {
-            // Map single event to our calendar_sync format.
+            // Map single event to internal calendar_sync. Preserve original payload shape/fields.
             JSONObject payload = new JSONObject();
-            JSONArray events = new JSONArray();
-            JSONObject ev = new JSONObject();
-            ev.put("id", String.valueOf(bangleMsg.optLong("id", bangleMsg.optInt("id", 0))));
-            ev.put("title", bangleMsg.optString("title", ""));
-            ev.put("description", bangleMsg.optString("description", ""));
-            ev.put("location", bangleMsg.optString("location", ""));
-            ev.put("calName", bangleMsg.optString("calName", ""));
-            ev.put("allDay", bangleMsg.optBoolean("allDay", false));
-            // Bangle uses seconds timestamps
-            long ts = bangleMsg.optLong("timestamp", 0);
-            if (ts > 0 && ts < 100000000000L) ts = ts * 1000L;
-            ev.put("timestamp", ts);
-            int dur = bangleMsg.optInt("durationInSeconds", 0);
-            if (dur > 0) ev.put("end_timestamp", ts + dur * 1000L);
-            events.put(ev);
-            payload.put("events", events);
+            JSONObject ev = bangleMsg != null ? new JSONObject(bangleMsg.toString()) : new JSONObject();
+            // Ensure a stable string id if present in numeric form.
+            String id = optIdString(ev, "id", "event_id");
+            if (id == null) id = optIdString(bangleMsg, "id", "event_id");
+            if (id != null) ev.put("id", id);
+            if (!ev.has("type") && bangleMsg != null && bangleMsg.has("type")) {
+                ev.put("type", bangleMsg.opt("type"));
+            }
+            // Normalize timestamp fields for local storage/UI but keep original values in rawJson.
+            long ts = ev.optLong("timestamp", ev.optLong("start", 0L));
+            if (ts > 0 && ts < 100000000000L) ev.put("timestamp", ts * 1000L);
+            int dur = ev.optInt("durationInSeconds", 0);
+            if (dur > 0 && ev.has("timestamp") && !ev.has("end_timestamp")) {
+                ev.put("end_timestamp", ev.optLong("timestamp") + (dur * 1000L));
+            }
+            payload.put("t", "calendar");
+            payload.put("event", ev);
+            if (id != null) payload.put("id", id);
+            if (ev.has("type")) payload.put("type", ev.opt("type"));
             handleCalendarSync(payload);
-            log(LogStore.CAT_GENERAL, "Bangle calendar add id=" + ev.optString("id"));
+            log(LogStore.CAT_GENERAL, "Bangle calendar add id=" + id);
         }
 
         @Override
         public void onBangleCalendarRemove(JSONObject bangleMsg) throws Exception {
             try {
-                String eventId = optStringOrNull(bangleMsg, "id");
-                if (eventId == null && bangleMsg != null && bangleMsg.has("id") && !bangleMsg.isNull("id")) {
-                    eventId = String.valueOf(bangleMsg.opt("id"));
-                }
-                String type = optStringOrNull(bangleMsg, "type");
-                if (eventId != null && !eventId.trim().isEmpty()) {
-                    db.watchDao().deleteCalendarEventByEventIdAndType(eventId, type);
-                    log(LogStore.CAT_GENERAL, "Bangle calendar remove applied id=" + eventId + " type=" + type);
-                } else {
-                    log(LogStore.CAT_GENERAL, "Bangle calendar remove ignored (missing id)");
-                }
+                JSONObject payload = bangleMsg != null ? new JSONObject(bangleMsg.toString()) : new JSONObject();
+                payload.put("t", "calendar-");
+                payload.put("action", "delete");
+                String eventId = optIdString(payload, "id", "event_id");
+                String type = normalizeCalendarType(optStringOrNull(payload, "type"));
+                // Some implementations may include nested event object
+                JSONObject nested = payload.optJSONObject("event");
+                if (eventId == null && nested != null) eventId = optIdString(nested, "id", "event_id");
+                if (type == null && nested != null) type = normalizeCalendarType(optStringOrNull(nested, "type"));
+                if (eventId != null) payload.put("id", eventId);
+                if (type != null) payload.put("type", type);
+
+                ProtocolHandler.ProtocolResult result = handleCalendarSync(payload);
+                log(LogStore.CAT_GENERAL, "Bangle calendar remove applied id=" + eventId + " type=" + type
+                        + " ok=" + (result != null && result.ok));
             } catch (Exception e) {
                 log(LogStore.CAT_GENERAL, "Bangle calendar remove failed: " + e.getMessage());
             }
@@ -2583,6 +2796,49 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
         }
 
         @Override
+        public void onBangleContacts(JSONArray contacts) throws Exception {
+            // Full replace sync from Gadgetbridge: parse/validate and sync to the watch
+            // system ContactsProvider ONLY. Do NOT persist to the app internal DB.
+            long now = System.currentTimeMillis();
+            try {
+                if (contacts == null) {
+                    // Malformed/missing "d": do not wipe/modify system contacts.
+                    log(LogStore.CAT_GENERAL, "Bangle contacts received without d array (ignored, no system changes)");
+                    return;
+                }
+                List<ContactEntity> parsed = new java.util.ArrayList<>();
+                for (int i = 0; i < contacts.length(); i++) {
+                    JSONObject obj = contacts.optJSONObject(i);
+                    if (obj == null) continue;
+                    String name = optStringOrNull(obj, "name");
+                    String number = optStringOrNull(obj, "number");
+                    boolean emptyName = (name == null || name.trim().isEmpty());
+                    boolean emptyNumber = (number == null || number.trim().isEmpty());
+                    if (emptyName && emptyNumber) continue;
+                    ContactEntity e = new ContactEntity();
+                    e.contactId = optStringOrNull(obj, "id");
+                    if (e.contactId == null) e.contactId = optStringOrNull(obj, "contactId");
+                    e.name = name;
+                    e.number = number;
+                    e.rawJson = obj.toString();
+                    e.updatedTs = now;
+                    parsed.add(e);
+                }
+                log(LogStore.CAT_GENERAL, "Bangle contacts received=" + contacts.length() + " valid=" + parsed.size() + " (system ContactsProvider only, no internal DB)");
+                if (parsed.isEmpty()) {
+                    // Conservative: never wipe system contacts on an empty/fully-invalid payload.
+                    log(LogStore.CAT_GENERAL, "Bangle contacts: no valid contacts to sync; leaving system contacts unchanged");
+                    return;
+                }
+                // Sync to system contacts so they appear in the watch/device native Contacts app.
+                syncContactsToSystemProvider(parsed);
+            } catch (Exception e) {
+                Log.w(TAG, "Bangle contacts sync failed", e);
+                log(LogStore.CAT_GENERAL, "Bangle contacts sync failed: " + e.getMessage());
+            }
+        }
+
+        @Override
         public void onBangleNav(JSONObject bangleMsg) throws Exception {
             // Same shape as our existing navigation payload (GB sends t:"nav", instr, distance, action, eta)
             JSONObject p = new JSONObject(bangleMsg.toString());
@@ -2607,6 +2863,38 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
         }
 
         @Override
+        public void onBangleCallAudioRequest(String source) throws Exception {
+            String s = source == null ? "watch" : source.trim().toLowerCase(java.util.Locale.US);
+            // Request from phone/GB to route call audio on watch side.
+            // Watch cannot route phone-call audio locally; real routing is on the phone.
+            // Never open Bluetooth settings automatically.
+            log(LogStore.CAT_GENERAL, "Bangle callaudio request received source=" + s
+                    + " (no local watch-side routing; real routing is on phone; no BT settings opened)");
+        }
+
+        @Override
+        public void onBangleClipboard(String text) throws Exception {
+            final String clip = text == null ? "" : text;
+            if (clip.trim().isEmpty()) {
+                log(LogStore.CAT_GENERAL, "Bangle clipboard received: empty text, ignored");
+                return;
+            }
+            try {
+                android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("shared text", clip));
+                    log(LogStore.CAT_GENERAL, "Bangle clipboard copied to watch clipboard (" + clip.length() + " chars)");
+                    new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+                            android.widget.Toast.makeText(WatchForegroundService.this, "Testo copiato negli appunti", android.widget.Toast.LENGTH_SHORT).show());
+                } else {
+                    log(LogStore.CAT_GENERAL, "Bangle clipboard ERROR: ClipboardManager unavailable");
+                }
+            } catch (Exception e) {
+                log(LogStore.CAT_GENERAL, "Bangle clipboard ERROR: " + e.getMessage());
+            }
+        }
+
+        @Override
         public void onBangleRawCommand(String command) throws Exception {
             log(LogStore.CAT_GENERAL, "Bangle raw command ignored: " + command);
         }
@@ -2614,6 +2902,137 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
         @Override
         public void onBangleLog(String msg) {
             LogStore.getInstance().add(LogStore.CAT_GENERAL, msg);
+        }
+    }
+
+    private void syncContactsToSystemProvider(List<ContactEntity> contacts) {
+        // SOLE persistence target for contacts: upsert into the watch native/system contacts
+        // (ContactsContract) so they appear in the device's Contacts app.
+        // Conservative/non-destructive: never deletes existing system contacts.
+        // Empty/null list => no-op (never wipe system contacts destructively).
+        if (contacts == null || contacts.isEmpty()) {
+            log(LogStore.CAT_GENERAL, "Bangle contacts system sync skipped (empty/null list; system contacts left unchanged)");
+            return;
+        }
+        try {
+            android.content.ContentResolver cr = getContentResolver();
+            int inserted = 0;
+            int updated = 0;
+            int skipped = 0;
+            java.util.HashSet<String> seenKeys = new java.util.HashSet<>();
+            for (ContactEntity c : contacts) {
+                if (c == null) continue;
+                String name = c.name != null ? c.name.trim() : "";
+                String number = c.number != null ? c.number.trim() : "";
+                if (name.isEmpty() && number.isEmpty()) {
+                    skipped++;
+                    continue;
+                }
+                // Dedupe within this sync payload to avoid double-inserts.
+                String dedupeKey = !number.isEmpty() ? ("num:" + number) : ("name:" + name.toLowerCase());
+                if (!seenKeys.add(dedupeKey)) {
+                    skipped++;
+                    continue;
+                }
+
+                Long existingRawContactId = null;
+                if (!number.isEmpty()) {
+                    // Match by exact number (best-effort; numbers are usually synced in a stable format).
+                    android.database.Cursor cur = cr.query(
+                            android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                            new String[]{android.provider.ContactsContract.CommonDataKinds.Phone.RAW_CONTACT_ID},
+                            android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER + "=?",
+                            new String[]{number},
+                            null);
+                    if (cur != null) {
+                        try {
+                            if (cur.moveToFirst()) existingRawContactId = cur.getLong(0);
+                        } finally {
+                            cur.close();
+                        }
+                    }
+                } else {
+                    // No number: fall back to display-name match to avoid duplicates across syncs.
+                    android.database.Cursor cur = cr.query(
+                            android.provider.ContactsContract.Data.CONTENT_URI,
+                            new String[]{android.provider.ContactsContract.Data.RAW_CONTACT_ID},
+                            android.provider.ContactsContract.Data.MIMETYPE + "=? AND " +
+                                    android.provider.ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME + "=?",
+                            new String[]{android.provider.ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE, name},
+                            null);
+                    if (cur != null) {
+                        try {
+                            if (cur.moveToFirst()) existingRawContactId = cur.getLong(0);
+                        } finally {
+                            cur.close();
+                        }
+                    }
+                }
+
+                if (existingRawContactId != null) {
+                    // Update display name on existing raw contact when we have one.
+                    if (!name.isEmpty()) {
+                        android.content.ContentValues cv = new android.content.ContentValues();
+                        cv.put(android.provider.ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, name);
+                        int rows = cr.update(android.provider.ContactsContract.Data.CONTENT_URI, cv,
+                                android.provider.ContactsContract.Data.RAW_CONTACT_ID + "=? AND " +
+                                        android.provider.ContactsContract.Data.MIMETYPE + "=?",
+                                new String[]{String.valueOf(existingRawContactId),
+                                        android.provider.ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE});
+                        if (rows == 0) {
+                            // Existing raw contact had no structured name row; add one.
+                            android.content.ContentValues ins = new android.content.ContentValues();
+                            ins.put(android.provider.ContactsContract.Data.RAW_CONTACT_ID, existingRawContactId);
+                            ins.put(android.provider.ContactsContract.Data.MIMETYPE,
+                                    android.provider.ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE);
+                            ins.put(android.provider.ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, name);
+                            cr.insert(android.provider.ContactsContract.Data.CONTENT_URI, ins);
+                        }
+                        updated++;
+                    } else {
+                        skipped++;
+                    }
+                    continue;
+                }
+
+                // Insert new local (device) raw contact + name + number.
+                android.content.ContentValues raw = new android.content.ContentValues();
+                raw.put(android.provider.ContactsContract.RawContacts.ACCOUNT_TYPE, (String) null);
+                raw.put(android.provider.ContactsContract.RawContacts.ACCOUNT_NAME, (String) null);
+                android.net.Uri rawUri = cr.insert(android.provider.ContactsContract.RawContacts.CONTENT_URI, raw);
+                if (rawUri == null) {
+                    skipped++;
+                    continue;
+                }
+                long rawId = android.content.ContentUris.parseId(rawUri);
+
+                if (!name.isEmpty()) {
+                    android.content.ContentValues cv = new android.content.ContentValues();
+                    cv.put(android.provider.ContactsContract.Data.RAW_CONTACT_ID, rawId);
+                    cv.put(android.provider.ContactsContract.Data.MIMETYPE,
+                            android.provider.ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE);
+                    cv.put(android.provider.ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, name);
+                    cr.insert(android.provider.ContactsContract.Data.CONTENT_URI, cv);
+                }
+                if (!number.isEmpty()) {
+                    android.content.ContentValues cv = new android.content.ContentValues();
+                    cv.put(android.provider.ContactsContract.Data.RAW_CONTACT_ID, rawId);
+                    cv.put(android.provider.ContactsContract.Data.MIMETYPE,
+                            android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE);
+                    cv.put(android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER, number);
+                    cv.put(android.provider.ContactsContract.CommonDataKinds.Phone.TYPE,
+                            android.provider.ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE);
+                    cr.insert(android.provider.ContactsContract.Data.CONTENT_URI, cv);
+                }
+                inserted++;
+            }
+            log(LogStore.CAT_GENERAL, "Bangle contacts synced to system provider: inserted=" + inserted
+                    + " updated=" + updated + " skipped=" + skipped + " total=" + contacts.size());
+        } catch (SecurityException se) {
+            log(LogStore.CAT_GENERAL, "Bangle contacts system sync failed (permission): " + se.getMessage());
+        } catch (Exception e) {
+            Log.w(TAG, "Bangle contacts system sync failed", e);
+            log(LogStore.CAT_GENERAL, "Bangle contacts system sync failed: " + e.getMessage());
         }
     }
 
@@ -2687,7 +3106,7 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
         try {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm == null) return;
-            nm.notify(NOTIF_ID, buildNotification("Bangle.js Android Watch running"));
+            nm.notify(NOTIF_ID, buildNotification("droidwatch-sync running"));
         } catch (Exception e) {
             Log.w(TAG, "updateMusicNotification failed", e);
         }
@@ -2746,7 +3165,7 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
             Log.w(TAG, "build media notification failed, fallback", e);
         }
         return new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle("Bangle.js Android Watch")
+                .setContentTitle("droidwatch-sync")
                 .setContentText(text)
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
                 .setOngoing(true)

@@ -11,8 +11,8 @@ import androidx.room.migration.Migration;
 import androidx.sqlite.db.SupportSQLiteDatabase;
 
 @Database(
-        entities = {SampleEntity.class, OutboxEntity.class, DeviceStateEntity.class, ActivitySessionEntity.class, AlarmEntity.class, ReminderEntity.class, CalendarEventEntity.class, LoyaltyCardEntity.class},
-        version = 7,
+        entities = {SampleEntity.class, OutboxEntity.class, DeviceStateEntity.class, ActivitySessionEntity.class, AlarmEntity.class, ReminderEntity.class, CalendarEventEntity.class, LoyaltyCardEntity.class, ContactEntity.class},
+        version = 8,
         exportSchema = false
 )
 public abstract class WatchDatabase extends RoomDatabase {
@@ -155,6 +155,24 @@ public abstract class WatchDatabase extends RoomDatabase {
         }
     };
 
+    /**
+     * Schema 7 -> 8: adds contacts synced from Gadgetbridge (new DroidWatch protocol, Bangle-compatible).
+     */
+    public static final Migration MIGRATION_7_8 = new Migration(7, 8) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS `contacts` ("
+                    + "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "
+                    + "`contactId` TEXT, "
+                    + "`name` TEXT, "
+                    + "`number` TEXT, "
+                    + "`rawJson` TEXT, "
+                    + "`updatedTs` INTEGER NOT NULL)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_contacts_contactId` ON `contacts` (`contactId`)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_contacts_name` ON `contacts` (`name`)");
+        }
+    };
+
     private static void addColumnIfMissing(SupportSQLiteDatabase db, String table, String column, String type) {
         if (!hasColumn(db, table, column)) {
             db.execSQL("ALTER TABLE `" + table + "` ADD COLUMN `" + column + "` " + type);
@@ -182,7 +200,7 @@ public abstract class WatchDatabase extends RoomDatabase {
                                     context.getApplicationContext(),
                                     WatchDatabase.class,
                                     "gadgetbridge_watch.db")
-                            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                             .build();
                 }
             }
