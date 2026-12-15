@@ -42,11 +42,11 @@ Android companion app designed to **replace the native/vendor Bluetooth app** an
   - [x] Start call from watch via Gadgetbridge (phone SIM, default) or local watch SIM (secondary/local dialer)
   - [x] If not connected to GB, call falls back to classic system dialer (no GB flow)
   - [x] Remote-call status UI on watch (big touch targets, small-screen): End / Answer (incoming)
-  - [x] Audio route request from watch (speaker/earpiece/bluetooth/watch) sent to GB (best-effort)
-  - [x] Real/best-effort audio route + mute state reported back from GB to watch UI (no arbitrary default selection)
-  - [x] Mute toggle button on watch (sends command to GB/Fossify API best-effort)
+  - [x] Audio route request from watch (speaker/earpiece/bluetooth/watch) sent to GB
+  - [x] Audio route + mute state reported back from GB to watch UI (no arbitrary default selection)
+  - [x] Mute toggle button on watch (GB/Fossify broadcast API integration for best-effort control)
+  - [x] Best-effort route/mute control via modified Fossify Phone fork (`SET_AUDIO_ROUTE` / `SET_MUTE` broadcast API); Telegram FOSS not integrated (does not expose this API)
   - [ ] Real in-call DTMF keypad from watch to phone call (platform-limited; normal app cannot inject DTMF reliably)
-  - [ ] Reliable in-call mic mute/audio route on all phones (Android/Telecom limitation; best-effort only)
 
 > **Note (HFP/Telefonate):** if the watch is connected to the phone as a Bluetooth call device on both sides, it can create a loop and auto-answer calls. Keep only the needed call profile enabled (avoid enabling the phone as "Calls" device on the watch Bluetooth side unless required). HFP/Telefonate may also make Telecom prefer BT audio route and revert speaker/earpiece.
 - [ ] **Calendar (delete/reminders)** — partial: event deletion and reminder parity are not complete
