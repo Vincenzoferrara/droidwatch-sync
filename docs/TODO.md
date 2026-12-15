@@ -48,3 +48,7 @@ Show phone progress notifications (e.g. file download/upload) on the watch as th
 - [x] Remote-call status screen kept minimal (End/Audio/Open Phone/Fossify); no fake remote DTMF/mute.
 - [x] GB native “Share text to device” supported for DroidWatch Sync: shared text copied to watch Android clipboard.
 - [ ] Shared clipboard watch→phone (bidirectional).
+
+## Call audio/mute external dialer API
+- [ ] FossifyOrg/Phone non accetta PR feature (solo bugfix): PR #959 creata ma da non usare come upstream. Valutare app telefono alternativa (non fork Fossify) o mantenere patch nel fork `Vincenzoferrara/Phone`.
+- [ ] Se serve integrazione stabile, valutare Koler/OpenDialer o altro dialer open-source che accetti feature PR per API broadcast route/mute.
