@@ -18,6 +18,7 @@ Android companion app designed to **replace the native/vendor Bluetooth app** an
 - [ ] **Weather** — payload is saved (v1 fields usable), but binary v2 decoding/display is not complete
 - [x] **GPS status** — reports that GPS is not available
 - [x] **Activity history** — exports saved samples (HR, steps, activity) with step deltas
+- [x] **Contacts (Bangle-compatible)** — receives contacts from Gadgetbridge and saves them to watch system contacts (ContactsContract); can start calls from contact list
 - [x] **Loyalty cards** — received and saved as read-only
 - [x] **Sensors** — reads and sends sensors to Gadgetbridge:
   - [x] heart rate (with configurable measurement interval)
