@@ -141,6 +141,10 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
     private volatile boolean bangleRealtimeStep = false;
     private volatile long lastBangleStoredActMs = 0;
     private static final long BANGLE_STORED_ACT_INTERVAL_MS = 60_000L;
+    // GB/Bangle "act.stp" is a per-sample delta (GB sums samples). Our vendor step source is a
+    // cumulative daily counter, so convert to delta for stored (rt=0) samples to avoid inflation.
+    private volatile int lastBangleStoredStepsCumulative = 0;
+    private volatile long lastBangleStoredStepsDay = Long.MIN_VALUE;
 
     // actfetch (activity history export) runs on its own thread so it cannot starve sensor writes.
     private final ExecutorService actFetchExecutor = Executors.newSingleThreadExecutor(r -> {
@@ -2455,7 +2459,7 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
                             ? db.watchDao().getLatestSampleBefore("steps", startTs) : null;
                     if (base != null && base.valueNum != null && base.valueNum > 0) {
                         prevSteps = Math.round(base.valueNum);
-                        prevDay = base.ts / 86_400_000L;
+                        prevDay = localDayKey(base.ts);
                         log(LogStore.CAT_GENERAL, "Bangle fetchRec id=" + logId
                                 + " step baseline=" + prevSteps + " ts=" + base.ts);
                     }
@@ -2481,7 +2485,7 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
                             }
                         } else if ("steps".equals(sensor) && s.valueNum != null && s.valueNum > 0) {
                             long cur = Math.round(s.valueNum);
-                            long day = s.ts / 86_400_000L;
+                            long day = localDayKey(s.ts);
                             long delta = (day == prevDay) ? cur - prevSteps : cur;
                             if (delta < 0L || delta > 10_000L) delta = 0L; // reset/suspicious
                             b[2] += (int) Math.min(delta, Integer.MAX_VALUE);
@@ -2628,7 +2632,7 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
                     SampleEntity base = db != null ? db.watchDao().getLatestSampleBefore("steps", from) : null;
                     if (base != null && base.valueNum != null && base.valueNum > 0) {
                         prevSteps = Math.round(base.valueNum);
-                        prevDay = base.ts / 86_400_000L;
+                        prevDay = localDayKey(base.ts);
                         log(LogStore.CAT_GENERAL, "Bangle actfetch step baseline=" + prevSteps + " ts=" + base.ts);
                     }
                 } catch (Exception ignored) { }
@@ -2651,7 +2655,7 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
                     } else if ("steps".equals(sensor)) {
                         if (s.valueNum != null && s.valueNum > 0) {
                             long cur = Math.round(s.valueNum);
-                            long day = s.ts / 86_400_000L;
+                            long day = localDayKey(s.ts);
                             long delta = (day == prevDay) ? cur - prevSteps : cur;
                             if (delta < 0L || delta > 10_000L) delta = 0L; // reset/suspicious
                             b[2] += (int) Math.min(delta, Integer.MAX_VALUE);
@@ -3049,6 +3053,42 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
         return false;
     }
 
+    /**
+     * Convert cumulative daily step counter to a per-sample delta for stored GB act (rt=0).
+     * GB sums sample steps; sending cumulative would inflate totals (e.g. 974 sent 29x = 28246).
+     */
+    private int computeBangleStoredStepDelta(int cumulativeSteps, long nowMs) {
+        long day = localDayKey(nowMs);
+        int cur = Math.max(0, cumulativeSteps);
+        int delta;
+        if (lastBangleStoredStepsDay == Long.MIN_VALUE) {
+            // First emission after service start: treat current cumulative as today's delta so far.
+            delta = cur;
+        } else if (day != lastBangleStoredStepsDay) {
+            // Local day boundary / counter reset: cumulative is already "steps since midnight".
+            delta = cur;
+        } else {
+            long d = (long) cur - (long) lastBangleStoredStepsCumulative;
+            if (d < 0 || d > 100000L) {
+                // Counter reset or suspicious jump.
+                delta = cur;
+            } else {
+                delta = (int) d;
+            }
+        }
+        lastBangleStoredStepsCumulative = cur;
+        lastBangleStoredStepsDay = day;
+        return Math.max(0, delta);
+    }
+
+    private static long localDayKey(long tsMs) {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        c.setTimeInMillis(tsMs);
+        int y = c.get(java.util.Calendar.YEAR);
+        int d = c.get(java.util.Calendar.DAY_OF_YEAR);
+        return ((long) y * 1000L) + (long) d;
+    }
+
     private void sendBangleRealtimeForReading(SensorReading reading) {
         if (bangleJsCompat == null || reading == null || reading.sensor == null) return;
         try {
@@ -3087,7 +3127,8 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
                 long now = System.currentTimeMillis();
                 if (now - lastBangleStoredActMs >= BANGLE_STORED_ACT_INTERVAL_MS) {
                     lastBangleStoredActMs = now;
-                    bangleJsCompat.sendActivity(lastBangleHr, lastBangleSteps, 0, false);
+                    int stepDelta = computeBangleStoredStepDelta(lastBangleSteps, now);
+                    bangleJsCompat.sendActivity(lastBangleHr, stepDelta, 0, false);
                 }
             }
         } catch (Exception e) {
