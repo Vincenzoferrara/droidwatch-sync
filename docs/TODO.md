@@ -52,3 +52,9 @@ Show phone progress notifications (e.g. file download/upload) on the watch as th
 ## Call audio/mute external dialer API
 - [ ] FossifyOrg/Phone non accetta PR feature (solo bugfix): PR #959 creata ma da non usare come upstream. Valutare app telefono alternativa (non fork Fossify) o mantenere patch nel fork `Vincenzoferrara/Phone`.
 - [ ] Se serve integrazione stabile, valutare Koler/OpenDialer o altro dialer open-source che accetti feature PR per API broadcast route/mute.
+
+## Test passi/sync (dopo fix delta v98)
+- [ ] Segnare valori iniziali (watch e GB).
+- [ ] Fare +20/30 passi, aspettare 1-2 min: GB deve aumentare solo del delta.
+- [ ] Riavviare/reconnettere sync e verificare che GB non salti del totale watch.
+- [ ] Verificare che `delta GB ≈ nuovi passi watch` (scarto solo timing).
