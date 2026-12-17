@@ -100,17 +100,18 @@ public class NotificationHelper {
                     .setDeleteIntent(deletePi)
                     .setStyle(new NotificationCompat.BigTextStyle().bigText(displayBody).setBigContentTitle(displayTitle));
 
-            // Prefer real source app icon when provided; fallback to generic icon (not our app branding as source).
-            if (appIcon != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                b.setSmallIcon(androidx.core.graphics.drawable.IconCompat.createWithBitmap(appIcon));
+            // Prefer real source app icon when provided; fallback to picture/avatar, then generic.
+            Bitmap smallBitmap = appIcon != null ? appIcon : picture;
+            if (smallBitmap != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                b.setSmallIcon(androidx.core.graphics.drawable.IconCompat.createWithBitmap(smallBitmap));
             } else {
                 b.setSmallIcon(R.drawable.ic_notif);
             }
 
-            // Large icon: prefer real picture/avatar, then source app icon from payload, then generated source badge.
-            Bitmap sourceIcon = picture != null ? picture : (appIcon != null ? appIcon : buildSourceBadge(appName));
-            if (sourceIcon != null) {
-                b.setLargeIcon(sourceIcon);
+            // Large icon: messaging/person avatar or media preview when provided; app logo fallback.
+            Bitmap largeIcon = picture != null ? picture : (appIcon != null ? appIcon : buildSourceBadge(appName));
+            if (largeIcon != null) {
+                b.setLargeIcon(largeIcon);
             }
             if (appName != null && !appName.isEmpty()) {
                 b.setSubText(appName);
@@ -130,10 +131,34 @@ public class NotificationHelper {
     public static Bitmap getLastPicture() { return lastPicture; }
 
     private static Bitmap decodeBase64Bitmap(String b64) {
-        if (b64 == null || b64.isEmpty()) return null;
+        if (b64 == null) return null;
+        String s = b64.trim();
+        if (s.isEmpty() || "null".equalsIgnoreCase(s)) return null;
         try {
-            byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
-            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            // Tolerate data URLs and whitespace/newlines from GB payloads.
+            int comma = s.indexOf(',');
+            if (s.startsWith("data:") && comma >= 0) {
+                s = s.substring(comma + 1);
+            }
+            s = s.replaceAll("\\s+", "");
+            // URL-safe base64 is occasionally used.
+            byte[] bytes;
+            try {
+                bytes = Base64.decode(s, Base64.DEFAULT);
+            } catch (IllegalArgumentException e) {
+                bytes = Base64.decode(s, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+            }
+            if (bytes == null || bytes.length == 0) return null;
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+            int sample = 1;
+            int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+            while (maxDim / sample > 512) sample *= 2;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            opts.inSampleSize = Math.max(1, sample);
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
         } catch (Exception e) {
             Log.w(TAG, "decodeBase64Bitmap failed: " + e.getMessage());
             return null;

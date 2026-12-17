@@ -138,7 +138,8 @@ public class BangleJsCompat {
 
         /**
      * Normalize non-standard JSON escapes from some GB/Bangle payloads.
-     * Converts backslash-xNN (invalid JSON) to backslash-u00NN so org.json can parse UTF-8 chars.
+     * GB may encode UTF-8 bytes as backslash-x NN (invalid JSON). We decode consecutive byte escapes as UTF-8
+     * so emoji/CJK survive as real Unicode (not mojibake). Invalid sequences fall back to backslash-u00NN.
      */
     private static String normalizeJsonEscapes(String s) {
         if (s == null || s.indexOf('\\') < 0) return s;
@@ -147,19 +148,59 @@ public class BangleJsCompat {
             char c = s.charAt(i);
             if (c == '\\' && i + 3 < s.length()) {
                 char e = s.charAt(i + 1);
-                if (e == 'x' || e == 'X') {
-                    char h1 = s.charAt(i + 2);
-                    char h2 = s.charAt(i + 3);
-                    if (isHex(h1) && isHex(h2)) {
-                        out.append("\\u00").append(h1).append(h2);
-                        i += 3;
+                if ((e == 'x' || e == 'X') && isHex(s.charAt(i + 2)) && isHex(s.charAt(i + 3))) {
+                    // Collect consecutive \xNN bytes (GB encodes UTF-8 bytes this way).
+                    java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream(8);
+                    int j = i;
+                    while (j + 3 < s.length() && s.charAt(j) == '\\'
+                            && (s.charAt(j + 1) == 'x' || s.charAt(j + 1) == 'X')
+                            && isHex(s.charAt(j + 2)) && isHex(s.charAt(j + 3))) {
+                        int b = (Character.digit(s.charAt(j + 2), 16) << 4)
+                                | Character.digit(s.charAt(j + 3), 16);
+                        baos.write(b);
+                        j += 4;
+                    }
+                    byte[] bytes = baos.toByteArray();
+                    String decoded = decodeUtf8OrNull(bytes);
+                    if (decoded != null) {
+                        appendJsonSafe(out, decoded);
+                        i = j - 1;
                         continue;
                     }
+                    // Fallback: preserve previous behavior for the first byte only.
+                    out.append("\\u00").append(s.charAt(i + 2)).append(s.charAt(i + 3));
+                    i += 3;
+                    continue;
                 }
             }
             out.append(c);
         }
         return out.toString();
+    }
+
+    private static String decodeUtf8OrNull(byte[] bytes) {
+        if (bytes == null || bytes.length == 0) return null;
+        try {
+            java.nio.charset.CharsetDecoder dec = java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT);
+            return dec.decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static void appendJsonSafe(StringBuilder out, String decoded) {
+        for (int k = 0; k < decoded.length(); k++) {
+            char ch = decoded.charAt(k);
+            if (ch == '"' || ch == '\\') {
+                out.append('\\').append(ch);
+            } else if (ch < 0x20) {
+                out.append(String.format(java.util.Locale.US, "\\u%04x", (int) ch));
+            } else {
+                out.append(ch);
+            }
+        }
     }
 
     private static boolean isHex(char c) {

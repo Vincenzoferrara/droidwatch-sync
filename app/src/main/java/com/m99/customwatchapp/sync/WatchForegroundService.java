@@ -2085,6 +2085,33 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
         }
     }
 
+    private static String firstNonEmptyB64(JSONObject obj, String... keys) {
+        if (obj == null || keys == null) return null;
+        for (String k : keys) {
+            if (k == null) continue;
+            Object v = obj.opt(k);
+            if (!(v instanceof String)) continue;
+            String s = ((String) v).trim();
+            if (s.isEmpty() || "null".equalsIgnoreCase(s)) continue;
+            // Accept raw base64 or data: URLs; reject obvious non-bitmap placeholders.
+            String lower = s.toLowerCase(java.util.Locale.US);
+            if (lower.startsWith("http://") || lower.startsWith("https://")) continue;
+            return s;
+        }
+        return null;
+    }
+
+    private static boolean looksLikePersonOrMediaContext(String src, String sender, String title, String body) {
+        String s = ((src == null ? "" : src) + " " + (sender == null ? "" : sender) + " " + (title == null ? "" : title)).toLowerCase(java.util.Locale.US);
+        // Messaging/chat apps where a single bitmap is commonly a contact avatar/photo preview.
+        String[] hints = {"whats", "telegram", "signal", "messag", "sms", "mms", "chat", "gmail", "mail", "outlook", "instagram", "facebook", "messenger", "discord", "slack", "teams"};
+        for (String h : hints) {
+            if (s.contains(h)) return true;
+        }
+        // If sender is present and distinct, it's likely a person/message context.
+        return sender != null && !sender.trim().isEmpty();
+    }
+
     private class BangleCompatBridge implements BangleJsCompat.Listener {
         @Override
         public void onBangleNotify(JSONObject bangleMsg) throws Exception {
@@ -2105,10 +2132,23 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
             payload.put("sender", sender);
             payload.put("tel", bangleMsg.optString("tel", ""));
             payload.put("ts", System.currentTimeMillis());
+            // Tolerant bitmap/icon mapping (GB/Bangle field names vary).
+            String iconB64 = firstNonEmptyB64(bangleMsg, "icon", "icon_b64", "appIcon", "app_icon", "icon64");
+            String pictureB64 = firstNonEmptyB64(bangleMsg, "picture", "picture_b64", "img", "image", "preview", "attachment", "media", "photo");
+            // Some senders use "icon" for avatar and no separate app icon; keep both slots populated when possible.
+            if (pictureB64 == null && iconB64 != null && looksLikePersonOrMediaContext(src, sender, title, body)) {
+                // Treat lone bitmap as avatar/preview for messaging-style notifications.
+                pictureB64 = iconB64;
+            }
+            if (iconB64 != null) payload.put("icon_b64", iconB64);
+            if (pictureB64 != null) payload.put("picture_b64", pictureB64);
             // Preserve Bangle-specific notification metadata (reply/actions) for transparency/debug.
             if (bangleMsg.has("reply")) payload.put("bangle_reply", bangleMsg.optBoolean("reply", false));
             if (bangleMsg.has("actions")) payload.put("bangle_actions", bangleMsg.opt("actions"));
             log(LogStore.CAT_NOTIFICATION, "Bangle notify id=" + id + " src=" + src + " title=" + title
+                    + " sender=" + sender
+                    + " icon=" + (iconB64 != null)
+                    + " picture=" + (pictureB64 != null)
                     + " reply=" + bangleMsg.optBoolean("reply", false)
                     + " actions=" + (bangleMsg.optJSONArray("actions") != null ? bangleMsg.optJSONArray("actions").length() : 0));
             NotificationHelper.showFromPayload(WatchForegroundService.this, payload);
@@ -3056,14 +3096,16 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
     /**
      * Convert cumulative daily step counter to a per-sample delta for stored GB act (rt=0).
      * GB sums sample steps; sending cumulative would inflate totals (e.g. 974 sent 29x = 28246).
+     * Baseline is persisted so service restarts do not resend the full day cumulative.
      */
     private int computeBangleStoredStepDelta(int cumulativeSteps, long nowMs) {
         long day = localDayKey(nowMs);
         int cur = Math.max(0, cumulativeSteps);
+        loadBangleStoredStepBaselineIfNeeded(day);
         int delta;
         if (lastBangleStoredStepsDay == Long.MIN_VALUE) {
-            // First emission after service start: treat current cumulative as today's delta so far.
-            delta = cur;
+            // First time ever (no persisted baseline): seed baseline, don't resend full cumulative.
+            delta = 0;
         } else if (day != lastBangleStoredStepsDay) {
             // Local day boundary / counter reset: cumulative is already "steps since midnight".
             delta = cur;
@@ -3078,7 +3120,31 @@ public class WatchForegroundService extends Service implements NusGattServer.Lis
         }
         lastBangleStoredStepsCumulative = cur;
         lastBangleStoredStepsDay = day;
+        persistBangleStoredStepBaseline();
         return Math.max(0, delta);
+    }
+
+    private void loadBangleStoredStepBaselineIfNeeded(long day) {
+        if (lastBangleStoredStepsDay != Long.MIN_VALUE) return;
+        try {
+            android.content.SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            long savedDay = p.getLong("bangle_act_steps_day", Long.MIN_VALUE);
+            int savedCum = p.getInt("bangle_act_steps_cum", -1);
+            if (savedDay == day && savedCum >= 0) {
+                lastBangleStoredStepsDay = savedDay;
+                lastBangleStoredStepsCumulative = savedCum;
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void persistBangleStoredStepBaseline() {
+        try {
+            android.content.SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            p.edit()
+                    .putLong("bangle_act_steps_day", lastBangleStoredStepsDay)
+                    .putInt("bangle_act_steps_cum", lastBangleStoredStepsCumulative)
+                    .apply();
+        } catch (Exception ignored) {}
     }
 
     private static long localDayKey(long tsMs) {
